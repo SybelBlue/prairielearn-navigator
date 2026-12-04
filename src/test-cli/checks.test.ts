@@ -71,3 +71,33 @@ test("offsetToPosition is 1-based", () => {
   assert.deepEqual(offsetToPosition("ab\ncd", 0), { line: 1, column: 1 });
   assert.deepEqual(offsetToPosition("ab\ncd", 4), { line: 2, column: 2 });
 });
+
+test("shared assessment questions skip local checks but still report duplicate ids", async () => {
+  const shared = "@lv-calc1/ch3-derivatives/3.16";
+  const text = JSON.stringify({
+    zones: [{ questions: [
+      { id: shared, autoPoints: 1 },
+      { id: "good", autoPoints: 1 },
+      { alternatives: [
+        { id: shared },
+        { id: "@another-course/good" },
+        { id: "doesNotExist" },
+        { id: "@" },
+        { id: "@course/../../outside" },
+      ] },
+    ] }],
+  });
+  const { config } = loadConfig(brokenCourse);
+  const diagnostics = await runRules(brokenAssessment, text, {
+    courseRoot: brokenCourse,
+    config: { ...config, rules: { schema: "off" } },
+    schemas: new SchemaStore({ cacheDir: config.schemaCacheDir }),
+  });
+  assert.deepEqual(diagnostics.map((d) => [
+    text.slice(d.startOffset, d.endOffset), d.severity, d.code,
+  ]), [
+    [shared, "warning", ruleDiagnosticCode("duplicate-question-id")],
+    [shared, "warning", ruleDiagnosticCode("duplicate-question-id")],
+    ["doesNotExist", "error", ruleDiagnosticCode("question-exists")],
+  ]);
+});

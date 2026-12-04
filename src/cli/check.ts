@@ -157,7 +157,7 @@ async function checkFile(
           versionDate(setup.loaded.config.plVersion),
           { courseRoot: courseId, fileDir: path.dirname(file) },
           (spec) => spec.target === "question"
-        ).map((ref) => ref.value)
+        ).filter((ref) => !ref.sharedQuestion).map((ref) => ref.value)
       : [];
   const questions = [...new Set(questionIds)].map((localId) => ({
     infoJson: questionFilePathsFromId({ courseId, localId }).infoJson,

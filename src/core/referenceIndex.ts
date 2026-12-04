@@ -148,7 +148,7 @@ export class ReferenceIndex {
     return [...this.namesByFile].filter(([, names]) => names[kind].length > 0).map(([file]) => file);
   }
 
-  /** References made by `file`. */
+  /** Filesystem references made by `file`; excludes shared assessment questions. */
   usesIn(file: string): Use[] {
     return this.usesByFile.get(file) ?? [];
   }

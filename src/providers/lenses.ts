@@ -1,5 +1,6 @@
 import * as path from "path";
 import * as vscode from "vscode";
+import { assessmentQuestionRefs } from "../core/assessmentQuestionRefs";
 import {
   AssessmentCache,
   CourseCache,
@@ -46,13 +47,14 @@ export class AssessmentQuestionIdCodeLensProvider
     const text = document.getText();
     const courseId = this.courseCache.getCourseIdFor(document.uri);
 
-    const re = /"id"\s*:[\n\s]*"([^"]+)"/gm;
-    let match;
-    while ((match = re.exec(text))) {
-      const questionId = { localId: match[1], courseId };
+    for (const ref of assessmentQuestionRefs(text)) {
+      if (ref.id.startsWith("@")) {
+        continue;
+      }
+      const questionId = { localId: ref.id, courseId };
       const matchRange = new vscode.Range(
-        document.positionAt(match.index),
-        document.positionAt(match.index + match[0].length)
+        document.positionAt(ref.startOffset),
+        document.positionAt(ref.endOffset)
       );
       const questionPaths = QuestionCache.questionFilePathsFromId(questionId);
       if (!questionPaths) {

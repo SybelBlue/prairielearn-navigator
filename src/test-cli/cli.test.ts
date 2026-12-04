@@ -330,6 +330,35 @@ test("missing clientFilesCourse dependencies are errors", async () => {
   assert.doesNotMatch(stdout, /not found: clientFilesCourse\/exists\.css/);
 });
 
+test("assessment checks list and count only local question files", async () => {
+  const course = fs.mkdtempSync(path.join(os.tmpdir(), "pl-navigator-shared-cli-"));
+  const assessment = "courseInstances/Fa26/assessments/hw1/infoAssessment.json";
+  fs.cpSync(path.join(fixtures, "clean"), course, { recursive: true });
+  try {
+    const file = path.join(course, assessment);
+    const value = JSON.parse(fs.readFileSync(file, "utf-8"));
+    value.zones = [{ questions: [
+      { id: "@lv-calc1/ch3-derivatives/3.16", autoPoints: 1 },
+      { id: "good", autoPoints: 1 },
+      { autoPoints: 1, alternatives: [{ id: "@another-course/good" }] },
+    ] }];
+    fs.writeFileSync(file, JSON.stringify(value));
+    for (const format of ["pretty", "github"]) {
+      const { code, stdout, stderr } = await runCliAt(
+        course, "check", assessment, "--format", format,
+        "--config", path.join(fixtures, "clean/.pl-navigator.jsonc"),
+      );
+      assert.equal(code, 0, stdout + stderr);
+      assert.equal(stderr, "");
+      assert.match(stdout, /  questions\/good\/info\.json/);
+      assert.match(stdout, /1 question checked/);
+      assert.doesNotMatch(stdout, /questions\/@|@lv-calc1|@another-course/);
+    }
+  } finally {
+    fs.rmSync(course, { recursive: true, force: true });
+  }
+});
+
 test("missing pl-figure files are errors", async () => {
   const { stdout } = await runCli("check", "broken/questions/figures");
   assert.match(

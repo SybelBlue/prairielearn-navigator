@@ -59,6 +59,13 @@ This extension is still experimental and may change or break.
   `info.json`, and `server.py`. The current or missing source file remains
   visible but is disabled.
 
+Assessment question and alternative IDs beginning with `@`, such as
+`@lv-calc1/ch3-derivatives/3.16`, are recognized as shared PrairieLearn
+questions. They are excluded from local missing-file checks, file navigation,
+and local question usage counts. Duplicate-ID checks still apply. Shared
+questions' existence and accessibility are not checked, and browser previews
+are not yet supported.
+
 ### Settings
 
 Set these in `.vscode/settings.json`. They take precedence over the course's

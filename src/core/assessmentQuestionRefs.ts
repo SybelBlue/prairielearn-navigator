@@ -21,7 +21,7 @@ const kinds: Readonly<Record<string, AssessmentQuestionRef["kind"]>> = {
 
 // Both specs apply to every PrairieLearn version (range "*") and only read
 // the JSON, so any assessment path, date, and directories will do. Targets
-// are resolved with path arithmetic alone and are ignored here.
+// for local questions use path arithmetic alone; all targets are ignored here.
 const assessmentPath = "courseInstances/instance/assessments/assessment/infoAssessment.json";
 const anyDate = "2000-01-01";
 const anyContext: RefContext = { courseRoot: "/", fileDir: "/" };

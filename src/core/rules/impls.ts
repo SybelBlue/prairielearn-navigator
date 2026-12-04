@@ -152,6 +152,9 @@ export function referencesExist(rule: string): RuleImpl {
   return (ctx) => {
     const diagnostics: Diagnostic[] = [];
     for (const ref of refsOf(ctx, (s) => s.rule === rule)) {
+      if (ref.sharedQuestion) {
+        continue;
+      }
       const range = { startOffset: ref.startOffset, endOffset: ref.endOffset };
       const severity = ref.spec.severity ?? "error";
       if (ref.target === null) {

@@ -3,6 +3,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import * as vscode from "vscode";
+import { assessmentQuestionRefs } from "../core/assessmentQuestionRefs";
 import { addNouns, AddPrompt, stepBack } from "../core/additions";
 import { removeNouns } from "../core/removals";
 import {
@@ -475,6 +476,66 @@ suite("PrairieLearn Navigator", () => {
       locations.map((l) => l.uri.fsPath),
       [path.join(course, "questions/topic/nested/question.html")]
     );
+  });
+
+  test("shared assessment ids have no local navigation, lenses, or missing-file fixes", async () => {
+    const shared = "@lv-calc1/ch3-derivatives/3.16";
+    const assessmentDir = path.join(course, "courseInstances/Fa26/assessments/sharedQuestions");
+    const questionRoot = path.join(course, "questions/@lv-calc1");
+    const questionDir = path.join(course, "questions", shared);
+    const file = vscode.Uri.file(path.join(assessmentDir, "infoAssessment.json"));
+    const value = JSON.parse(fs.readFileSync(assessment.fsPath, "utf-8"));
+    value.zones = [{ questions: [
+      { id: shared, autoPoints: 1 },
+      { autoPoints: 1, alternatives: [{ id: shared }, { id: "@another-course/good" }] },
+    ] }];
+    fs.mkdirSync(assessmentDir, { recursive: true });
+    fs.mkdirSync(questionDir, { recursive: true });
+    fs.copyFileSync(path.join(course, "questions/good/info.json"), path.join(questionDir, "info.json"));
+    fs.copyFileSync(path.join(course, "questions/good/question.html"), path.join(questionDir, "question.html"));
+    fs.writeFileSync(file.fsPath, JSON.stringify(value).replace("@lv-calc1", "\\u0040lv-calc1"));
+    try {
+      const document = await vscode.workspace.openTextDocument(file);
+      await vscode.window.showTextDocument(document);
+      const diagnostics = await until(
+        () => ourDiagnostics(file),
+        (ds) => ds.length === 2 && ds.every((d) => d.code === ruleDiagnosticCode("duplicate-question-id")),
+        "shared questions to be checked without local missing-file diagnostics",
+      );
+      for (const ref of assessmentQuestionRefs(document.getText())) {
+        const position = document.positionAt(ref.startOffset + 1);
+        const definitions = await vscode.commands.executeCommand<vscode.Location[]>(
+          "vscode.executeDefinitionProvider", file, position,
+        );
+        assert.deepStrictEqual(definitions, []);
+        const references = await vscode.commands.executeCommand<vscode.Location[]>(
+          "vscode.executeReferenceProvider", file, position,
+        );
+        assert.deepStrictEqual(references, []);
+      }
+      const links = await vscode.commands.executeCommand<vscode.DocumentLink[]>(
+        "vscode.executeLinkProvider", file,
+      );
+      assert.deepStrictEqual(links, []);
+      const lenses = await vscode.commands.executeCommand<vscode.CodeLens[]>(
+        "vscode.executeCodeLensProvider", file,
+      );
+      assert.deepStrictEqual(lenses, []);
+      const fixes = await new MissingFileQuickFixProvider().provideCodeActions(
+        document, diagnostics[0].range,
+        {
+          diagnostics,
+          only: vscode.CodeActionKind.QuickFix,
+          triggerKind: vscode.CodeActionTriggerKind.Invoke,
+        },
+        new vscode.CancellationTokenSource().token,
+      );
+      assert.deepStrictEqual(fixes, []);
+    } finally {
+      await vscode.commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+      fs.rmSync(assessmentDir, { recursive: true, force: true });
+      fs.rmSync(questionRoot, { recursive: true, force: true });
+    }
   });
 
   test("uuid completion uses the configured command", async () => {

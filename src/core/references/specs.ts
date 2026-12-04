@@ -8,6 +8,7 @@ import { BaseName } from "./bases.js";
  *   - an existence rule (`rule`, registered in rules/registry.ts),
  *   - editor jump-to-file, and
  *   - "uses" (the reverse index in ../referenceIndex.ts).
+ * Assessment IDs may instead name shared questions without local files.
  *
  * Deliberately not listed:
  *   - nodeModules* / core* dependencies: files on the PrairieLearn server.

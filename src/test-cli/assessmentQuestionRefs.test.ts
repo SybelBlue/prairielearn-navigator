@@ -43,6 +43,24 @@ test("keeps duplicate ids", () => {
   ]);
 });
 
+test("keeps shared question and alternative ids without changing the public shape", () => {
+  const shared = "@lv-calc1/ch3-derivatives/3.16";
+  const text = JSON.stringify({
+    zones: [{ questions: [
+      { id: shared, autoPoints: 1 },
+      { alternatives: [{ id: "local" }, { id: shared }] },
+    ] }],
+  });
+  assert.deepEqual(refs(text), [
+    ["question", shared],
+    ["alternative", "local"],
+    ["alternative", shared],
+  ]);
+  assert.deepEqual(Object.keys(assessmentQuestionRefs(text)[0]), [
+    "id", "kind", "startOffset", "endOffset",
+  ]);
+});
+
 test("allows comments and trailing commas", () => {
   const text = `{
     // line comment

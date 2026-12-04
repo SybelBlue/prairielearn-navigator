@@ -38,7 +38,7 @@ import { parseJsonc, parseJsonDoc, rangeOf } from "../core/json";
 import { matchesRange, validatePlVersion } from "../core/plVersion";
 import { questionDirsWithoutInfo } from "../core/questionDirs";
 import { prepareFileChanges } from "../core/fileEdits";
-import { planQidReferenceRenames } from "../core/qidRenames";
+import { planQidReferenceRemovals, planQidReferenceRenames } from "../core/qidRenames";
 import { indexCourse } from "../core/referenceIndex";
 import { fileRefAt, findFileRefs, openTarget, sourceOf } from "../core/references/extract";
 import { RefSpec, refSpecs } from "../core/references/specs";
@@ -975,6 +975,70 @@ test("references that escape their directory have no target", () => {
     refs.map((r) => r.target),
     [null, null, "/course/clientFilesCourse/ok.css"]
   );
+});
+
+test("only assessment question and alternative ids beginning with @ are shared", () => {
+  const shared = "@lv-calc1/ch3-derivatives/3.16";
+  const text = JSON.stringify({
+    id: "@metadata/not-a-question",
+    zones: [{ questions: [
+      { id: shared, autoPoints: 1 },
+      { alternatives: [{ id: "@another-course/q" }, { id: "local" }] },
+    ] }],
+  }).replace("@lv-calc1", "\\u0040lv-calc1");
+  const refs = findFileRefs(
+    sourceOf(text), "courseInstances/Fa26/assessments/hw1/infoAssessment.json", "2026-01-01",
+    { courseRoot: "/course", fileDir: "/course/courseInstances/Fa26/assessments/hw1" },
+  );
+  assert.deepEqual(refs.map((ref) => [ref.value, ref.target, ref.sharedQuestion, ref.problem]), [
+    [shared, null, true, undefined],
+    ["@another-course/q", null, true, undefined],
+    ["local", "/course/questions/local", undefined, undefined],
+  ]);
+  assert.equal(openTarget(refs[0]), null);
+
+  const [template, asset] = findFileRefs(
+    sourceOf('{"template":"@course/q","clientFiles":["@asset.txt"]}'),
+    "questions/q/info.json", "2026-01-01",
+    { courseRoot: "/course", fileDir: "/course/questions/q" },
+  );
+  assert.equal(template.sharedQuestion, undefined);
+  assert.equal(template.target, "/course/questions/@course/q");
+  assert.equal(asset.sharedQuestion, undefined);
+  assert.equal(asset.target, "/course/questions/q/@asset.txt");
+});
+
+test("shared questions are excluded from filesystem uses and local QID edits", () => {
+  const root = tmpDir();
+  const file = path.join(root, "courseInstances/Fa26/assessments/hw1/infoAssessment.json");
+  const shared = ["@course/q", "@course/../q"];
+  const text = JSON.stringify({ zones: [{ questions: [
+    { id: "q" },
+    { id: shared[0] },
+    { alternatives: [{ id: shared[1] }] },
+  ] }] });
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, text);
+  try {
+    const index = indexCourse(root, "2026-01-01");
+    assert.deepEqual(index.usesIn(file).map((use) => use.ref.value), ["q"]);
+    assert.deepEqual(index.usesOf(path.join(root, "questions/q")).map((use) => use.ref.value), ["q"]);
+    assert.deepEqual(index.usesOf(path.join(root, "questions", shared[0])), []);
+
+    const renames = planQidReferenceRenames(index, [{ oldQid: "q", newQid: "renamed" }]);
+    const renamed = JSON.parse(prepareFileChanges(renames)[0].updated);
+    assert.deepEqual(renamed.zones[0].questions, [
+      { id: "renamed" }, { id: shared[0] }, { alternatives: [{ id: shared[1] }] },
+    ]);
+
+    const removals = planQidReferenceRemovals(index, ["q"], () => text);
+    const removed = JSON.parse(prepareFileChanges(removals)[0].updated);
+    assert.deepEqual(removed.zones[0].questions, [
+      { id: shared[0] }, { alternatives: [{ id: shared[1] }] },
+    ]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 // ── Reference table invariants ──

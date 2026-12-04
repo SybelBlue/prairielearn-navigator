@@ -114,8 +114,12 @@ npx -y @sybelblue/prairielearn-navigator check "courseInstances/Fa26/**"
 ```
 
 Every file it verifies is listed first. Each `infoAssessment.json` is followed
-by the `info.json` of each question it references (red if that question has an
-error). With `--format github` this list is a collapsible log group.
+by the `info.json` of each local question it references (red if that question
+has an error). With `--format github` this list is a collapsible log group.
+
+Shared question and alternative IDs beginning with `@`, such as
+`@lv-calc1/ch3-derivatives/3.16`, have no local files to check or list. Their
+existence and accessibility are not validated. Duplicate-ID checks still apply.
 
 ```
 courseInstances/Fa26/assessments/hw1/infoAssessment.json
@@ -573,7 +577,7 @@ const edits = [...removal.primaryEdits, ...removal.referenceEdits];
 
 | Export | Value |
 | --- | --- |
-| `indexCourse(courseRoot: string, plDate: IsoDate): ReferenceIndex` | Reads every reference in a course from disk. `plDate` (`YYYY-MM-DD`) selects which of PrairieLearn's rules apply. |
+| `indexCourse(courseRoot: string, plDate: IsoDate): ReferenceIndex` | Reads local file references in a course from disk, excluding shared assessment questions. `plDate` (`YYYY-MM-DD`) selects which of PrairieLearn's rules apply. |
 | `today(): IsoDate` | Today's date, as the CLI passes to `indexCourse`. |
 | `addNouns: Record<"qid" \| "tag" \| "assessment-set" \| "assessment", AddNoun>` | Each `AddNoun` has `fields`, whose `key`s name the values it takes, and `plan(context, values, uuid)`, which returns a `CourseAddition`: new files (`kind: "files"`, `created`) or edits (`kind: "edits"`, `edits`), plus `warnings` and a `focus` to select afterward. Throws, with a message for the user. |
 | `resolveAddValues(noun, context, given): AddValues` | Fills in defaults and validates. Throws, with a message for the user, at the first missing or invalid value. |

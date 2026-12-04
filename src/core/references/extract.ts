@@ -17,9 +17,11 @@ export interface FileRef {
   endOffset: number;
   /**
    * Canonical absolute path the value names: the file, or for a question
-   * its directory. Null when the reference is invalid (see `problem`).
+   * its directory. Null for shared questions or invalid references (see `problem`).
    */
   target: string | null;
+  /** An assessment's shared question ID, which has no local filesystem target. */
+  sharedQuestion?: true;
   /** Why the reference is invalid regardless of the file system. */
   problem?: string;
 }
@@ -198,7 +200,13 @@ function resolve(
   value: string,
   dir: string,
   dirLabel = spec.source === "json" ? spec.json.base : ""
-): { target: string | null; problem?: string } {
+): Pick<FileRef, "target" | "problem" | "sharedQuestion"> {
+  if (
+    (spec.id === "assessment.question" || spec.id === "assessment.alternative") &&
+    value.startsWith("@")
+  ) {
+    return { target: null, sharedQuestion: true };
+  }
   const target = inside(dir, value);
   if (target) {
     return { target };
