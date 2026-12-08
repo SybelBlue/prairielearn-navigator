@@ -85,7 +85,7 @@ beforeEach(() => {
   mock.settings.clear(); mock.documents.length = 0; mock.watchers.length = 0;
   policy = new AnalysisPolicy(); disposables.push(policy);
 });
-afterEach(() => { disposables.splice(0).reverse().forEach((d) => d.dispose()); fs.rmSync(root, { recursive: true, force: true }); });
+afterEach(() => { vi.restoreAllMocks(); disposables.splice(0).reverse().forEach((d) => d.dispose()); fs.rmSync(root, { recursive: true, force: true }); });
 
 test("excluded assessments and course definitions remain indexed without limit skips", async () => {
   write("infoCourse.json", '{"tags":[{"name":"defined"}]}');
@@ -123,3 +123,26 @@ test("actual oversized excluded files still make reference coverage incomplete",
   assert.equal(index.complete, false);
   assert.equal(index.skippedFiles.has(file), true);
 });
+
+for (const change of ["config", "policy"]) {
+  test(`awaiters follow the replacement reference build after a ${change} change`, async () => {
+    const info = write("infoCourse.json", "{}");
+    write("questions/first/question.html", "<my-el/>");
+    let release!: () => void, started!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const reading = new Promise<void>((resolve) => { started = resolve; });
+    const read = policy.readText.bind(policy);
+    vi.spyOn(policy, "readText").mockImplementationOnce(async (...args) => { started(); await gate; return read(...args); });
+    const { cache, configChanges } = referenceCache();
+    const pending = cache.whenIndexed(mock.vscode.Uri.file(info));
+    await reading;
+    write("questions/second/question.html", "<my-el/><my-el/>");
+    if (change === "config") { configChanges.fire(); }
+    else { mock.changes.fire({ affectsConfiguration: () => true }); }
+    release();
+    const index = (await pending)!;
+    assert.equal(index.elementUsesOf("my-el").length, 3);
+    assert.equal(index.complete, true);
+    assert.equal(await cache.whenIndexed(mock.vscode.Uri.file(info)), index);
+  });
+}

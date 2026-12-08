@@ -29,7 +29,7 @@ export interface ReferencesChanged {
 export class ReferenceIndexCache {
   private indexes = new Map<string, ReferenceIndex>();
   /** Courses being indexed, with the paths that changed meanwhile. */
-  private building = new Map<string, { done: Promise<ReferenceIndex>; changed: Set<string> }>();
+  private building = new Map<string, { done: Promise<ReferenceIndex | undefined>; changed: Set<string> }>();
   private timers = new Map<string, NodeJS.Timeout>();
   private generations = new Map<string, number>();
   private sequence = 0;
@@ -100,7 +100,7 @@ export class ReferenceIndexCache {
     return this.indexes.get(courseRoot) ?? this.build(courseRoot);
   }
 
-  private build(courseRoot: string): Promise<ReferenceIndex> {
+  private build(courseRoot: string): Promise<ReferenceIndex | undefined> {
     const pending = this.building.get(courseRoot);
     if (pending) {
       return pending.done;
@@ -109,14 +109,14 @@ export class ReferenceIndexCache {
     const started = Date.now();
     const plDate = versionDate(this.configs.configFor(courseRoot).plVersion);
     const policy = analysisPolicy();
-    const done: Promise<ReferenceIndex> = indexCourseAsync(courseRoot, plDate, 32, {
+    const done: Promise<ReferenceIndex | undefined> = indexCourseAsync(courseRoot, plDate, 32, {
       elements: policy?.elementsEnabled(vscode.Uri.file(courseRoot)),
       // Excludes suppress diagnostics, not the references needed by other files.
       readText: policy ? (file) => policy.readText(file, false) : undefined,
       isCurrent: () => this.building.get(courseRoot)?.done === done,
     }).then(async (index) => {
       if (this.building.get(courseRoot)?.done !== done) {
-        return index; // superseded by a config change
+        return this.whenIndexed(vscode.Uri.file(path.join(courseRoot, "infoCourse.json")));
       }
       // Unsaved editors win over the disk, then replay changes made meanwhile
       for (const doc of vscode.workspace.textDocuments) {
@@ -129,7 +129,9 @@ export class ReferenceIndexCache {
           else { index.remove(doc.uri.fsPath); index.skippedFiles.add(doc.uri.fsPath); }
         }
       }
-      if (this.building.get(courseRoot)?.done !== done) { return index; }
+      if (this.building.get(courseRoot)?.done !== done) {
+        return this.whenIndexed(vscode.Uri.file(path.join(courseRoot, "infoCourse.json")));
+      }
       this.building.delete(courseRoot);
       this.indexes.set(courseRoot, index);
       changed.forEach((file) => this.refresh(vscode.Uri.file(file), undefined));
