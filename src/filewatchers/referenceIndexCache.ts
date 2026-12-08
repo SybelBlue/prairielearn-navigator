@@ -209,9 +209,9 @@ export class ReferenceIndexCache {
       let updated = 0;
       for await (const entry of fs.promises.glob("**/*", { cwd: file, withFileTypes: true })) {
         if (this.indexes.get(courseRoot) !== index) { return; }
-        if (!entry.isFile()) { continue; }
         const source = path.join(entry.parentPath, entry.name);
         if (!index.indexes(source)) { continue; }
+        if (!entry.isFile() && (!entry.isSymbolicLink() || !(await fs.promises.stat(source).catch(() => undefined))?.isFile())) { continue; }
         await this.refresh(vscode.Uri.file(source), undefined);
         discoveredFiles.push(source);
         if (++updated % 32 === 0) { await new Promise<void>((resolve) => setImmediate(resolve)); }

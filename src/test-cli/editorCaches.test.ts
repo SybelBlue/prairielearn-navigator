@@ -552,6 +552,27 @@ test("folder-only move events restore assessment references at their new paths",
   assert.ok(!index.files().includes(oldFile));
 });
 
+test("folder-only moves retain references from symlinked question inputs", async () => {
+  const sharedHtml = write("shared/question.html", '<my-el/><pl-figure file-name="figure.png"/>');
+  const sharedInfo = write("shared/info.json", '{"tags":["shared"]}');
+  const oldDirectory = path.join(root, "questions/a"), newDirectory = path.join(root, "questions/b");
+  fs.mkdirSync(oldDirectory, { recursive: true });
+  fs.symlinkSync(sharedHtml, path.join(oldDirectory, "question.html"));
+  fs.symlinkSync(sharedInfo, path.join(oldDirectory, "info.json"));
+  const { cache } = referenceCache();
+  const index = (await cache.whenIndexed(mock.vscode.Uri.file(sharedHtml)))!;
+  assert.equal(index.elementUsageCount("my-el").uses, 1);
+  fs.renameSync(oldDirectory, newDirectory);
+  const settled = new Promise<void>((resolve) => cache.onChanged(({ changed }) => { if (changed === newDirectory) { resolve(); } }));
+  mock.watchers[0].remove.fire(mock.vscode.Uri.file(oldDirectory));
+  mock.watchers[0].create.fire(mock.vscode.Uri.file(newDirectory));
+  await settled;
+  assert.deepEqual(index.elementUsesOf("my-el").map((use) => use.file), [path.join(newDirectory, "question.html")]);
+  assert.equal(index.usesOf(path.join(newDirectory, "clientFilesQuestion/figure.png")).length, 1);
+  assert.deepEqual(index.filesUsing("tags"), [path.join(newDirectory, "info.json")]);
+  assert.ok(!index.files().some((file) => file.startsWith(oldDirectory + path.sep)));
+});
+
 test("a folder-only creation indexes nested question HTML and element metadata", async () => {
   const info = write("infoCourse.json", "{}");
   const { cache } = referenceCache();
