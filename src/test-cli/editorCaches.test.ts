@@ -51,6 +51,7 @@ const mock = vi.hoisted(() => {
       openTextDocument: async (uri: Uri) => ({ uri }),
     },
     window: {
+      activeTextEditor: undefined as { document: { uri: Uri } } | undefined,
       createStatusBarItem: () => ({ text: "", tooltip: "", command: "", show() {}, hide() {}, dispose() {} }),
       tabGroups: { all: groups, onDidChangeTabs: tabs.event },
       onDidChangeActiveTextEditor: new Emitter<unknown>().event,
@@ -104,6 +105,7 @@ async function questionCache() {
 beforeEach(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), "pl-editor-cache-"));
   mock.settings.clear(); mock.documents.length = 0; mock.files.length = 0; mock.watchers.length = 0; mock.groups.length = 0;
+  mock.vscode.window.activeTextEditor = undefined;
   policy = new AnalysisPolicy((uri) => isCheckable(courseRelativePath(root, uri.fsPath))); disposables.push(policy);
 });
 afterEach(() => { vi.restoreAllMocks(); disposables.splice(0).reverse().forEach((d) => d.dispose()); vi.useRealTimers(); fs.rmSync(root, { recursive: true, force: true }); });
@@ -157,6 +159,26 @@ test("Analyse Anyway survives model disposal and lasts until the last text or di
   mock.groups[0].tabs = []; mock.tabs.fire({ closed: [diffTab] });
   assert.equal(policy.allowDocument(document as never), false);
   assert.equal(changes, 1);
+});
+
+test("a reused document restores its warning and incomplete status after an override closes", async () => {
+  mock.settings.set("analysis.maxFileLines", 1);
+  const uri = mock.vscode.Uri.file(write("questions/q/question.html", "x\nx"));
+  const document = { uri, version: 1, lineCount: 2 };
+  mock.vscode.window.activeTextEditor = { document };
+  const warnings = vi.spyOn(mock.vscode.window, "showWarningMessage");
+  assert.equal(policy.allowDocument(document as never), false);
+  assert.equal(warnings.mock.calls.length, 1);
+  await mock.commands.get("prairielearn-navigator.analyseFileAnyway")!(uri as never);
+  assert.equal(policy.allowDocument(document as never), true);
+  assert.equal(policy.completeFor(root), true);
+  mock.tabs.fire({ closed: [{ input: Object.assign(new mock.vscode.TabInputText(), { uri }) }] });
+  assert.equal(policy.allowDocument(document as never), false);
+  assert.equal(policy.completeFor(root), false);
+  assert.match((policy as unknown as { status: { text: string } }).status.text, /incomplete \(1\)/);
+  assert.equal(warnings.mock.calls.length, 2);
+  policy.allowDocument(document as never);
+  assert.equal(warnings.mock.calls.length, 2);
 });
 
 test("virtual documents neither measure nor change working-file skip state", async () => {

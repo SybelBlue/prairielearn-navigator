@@ -12,7 +12,7 @@ export class AnalysisPolicy implements vscode.Disposable {
   private readonly overrides = new Set<string>();
   private readonly warned = new Set<string>();
   private readonly skipped = new Map<string, AnalysisLimitViolation>();
-  private readonly documents = new WeakMap<vscode.TextDocument, { version: number; revision: number; allowed: boolean }>();
+  private readonly documents = new WeakMap<vscode.TextDocument, { version: number; revision: number; violation: AnalysisLimitViolation | undefined }>();
   private readonly changed = new vscode.EventEmitter<AnalysisPolicyChange>();
   readonly onChanged = this.changed.event;
   revision = 0;
@@ -87,7 +87,10 @@ export class AnalysisPolicy implements vscode.Disposable {
     if (respectExcludes && this.excluded(doc.uri)) { return false; }
     if (this.overrides.has(doc.uri.toString())) { return true; }
     const cached = this.documents.get(doc);
-    if (cached?.version === doc.version && cached.revision === this.revision) { return cached.allowed; }
+    if (cached?.version === doc.version && cached.revision === this.revision) {
+      this.record(doc.uri, cached.violation);
+      return !cached.violation;
+    }
     const limits = this.limits(doc.uri);
     let violation: AnalysisLimitViolation | undefined;
     if (limits.maxFileLines && doc.lineCount > limits.maxFileLines) {
@@ -107,7 +110,7 @@ export class AnalysisPolicy implements vscode.Disposable {
         if (bytes > limits.maxFileSizeKB * 1024) { violation = { kind: "size", actual: bytes, limit: limits.maxFileSizeKB * 1024 }; break; }
       }
     }
-    this.documents.set(doc, { version: doc.version, revision: this.revision, allowed: !violation });
+    this.documents.set(doc, { version: doc.version, revision: this.revision, violation });
     this.record(doc.uri, violation);
     return !violation;
   }
