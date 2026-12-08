@@ -552,6 +552,25 @@ test("folder-only move events restore assessment references at their new paths",
   assert.ok(!index.files().includes(oldFile));
 });
 
+test("folder discovery emits one event with all input and dependent files", async () => {
+  const info = write("infoCourse.json", '{}');
+  const question = write("questions/q/info.json", '{}');
+  const { cache } = referenceCache();
+  await cache.whenIndexed(mock.vscode.Uri.file(info));
+  const first = write("courseInstances/Fall/assessments/hw1/infoAssessment.json", '{"set":"HW","zones":[{"questions":[{"id":"q"}]}]}');
+  const second = write("courseInstances/Fall/assessments/hw2/infoAssessment.json", '{"set":"HW","zones":[{"questions":[{"id":"q"}]}]}');
+  const directory = path.join(root, "courseInstances/Fall/assessments");
+  const events: { changed: string; affected: string[] }[] = [];
+  const settled = new Promise<void>((resolve) => cache.onChanged((event) => {
+    events.push(event); if (event.changed === directory) { resolve(); }
+  }));
+  mock.watchers[0].create.fire(mock.vscode.Uri.file(directory));
+  await settled;
+  assert.equal(events.length, 1);
+  assert.equal(events[0].changed, directory);
+  assert.deepEqual(events[0].affected.sort(), [first, second, question, info].sort());
+});
+
 test("directory changes do not discover inputs, and creates read only matching inputs in that subtree", async () => {
   const info = write("infoCourse.json", "{}");
   write("questions/other/question.html", "<other-el/>");

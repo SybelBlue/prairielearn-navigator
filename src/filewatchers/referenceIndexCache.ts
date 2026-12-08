@@ -179,12 +179,12 @@ export class ReferenceIndexCache {
     this.refresh(uri, open?.getText(), discover);
   }
 
-  private async refresh(uri: vscode.Uri, text: string | undefined, discover = false) {
-    try { await this.refreshIndex(uri, text, discover); }
+  private async refresh(uri: vscode.Uri, text: string | undefined, discover = false, emit = true) {
+    try { return await this.refreshIndex(uri, text, discover, emit); }
     catch (error) { console.error(`prairielearn -- error refreshing references for ${uri.fsPath}:`, error); }
   }
 
-  private async refreshIndex(uri: vscode.Uri, text: string | undefined, discover: boolean) {
+  private async refreshIndex(uri: vscode.Uri, text: string | undefined, discover: boolean, emit: boolean): Promise<string[] | undefined> {
     const courseRoot = this.courseCache.getCourseIdFor(uri);
     if (!courseRoot) {
       return;
@@ -203,7 +203,7 @@ export class ReferenceIndexCache {
     const usedQuestions = new Set<string>();
     let namesChanged = false;
     const removedFiles: string[] = [];
-    const discoveredFiles: string[] = [];
+    const discoveredAffected: string[] = [];
     const definedChanged: (keyof UsedNames)[] = [];
     if (discover && fs.statSync(file, { throwIfNoEntry: false })?.isDirectory()) {
       // Folder moves may emit only a directory create event. Discover its
@@ -222,8 +222,7 @@ export class ReferenceIndexCache {
         if (!isWithinDir(file, source)) { continue; }
         if (!index.indexes(source)) { continue; }
         if (!entry.isFile() && (!entry.isSymbolicLink() || !(await fs.promises.stat(source).catch(() => undefined))?.isFile())) { continue; }
-        await this.refresh(vscode.Uri.file(source), undefined);
-        discoveredFiles.push(source);
+        discoveredAffected.push(...await this.refresh(vscode.Uri.file(source), undefined, false, false) ?? []);
         if (++updated % 32 === 0) { await new Promise<void>((resolve) => setImmediate(resolve)); }
       }
     }
@@ -261,10 +260,11 @@ export class ReferenceIndexCache {
         }
       }
     }
+    if (this.indexes.get(courseRoot) !== index || revision !== policy?.revision) { return; }
     const affected = [
       ...new Set([
         ...removedFiles,
-        ...discoveredFiles,
+        ...discoveredAffected,
         ...(index.complete !== completeBefore ? index.files() : []),
         ...(index.indexes(file) ? [file] : []),
         ...index.filesAffectedBy(file),
@@ -273,9 +273,10 @@ export class ReferenceIndexCache {
         ...definedChanged.flatMap((kind) => index.filesUsing(kind)),
       ]),
     ];
-    if (affected.length > 0) {
+    if (emit && affected.length > 0) {
       this.onChangedEmitter.fire({ courseRoot, changed: file, affected });
     }
+    return affected;
   }
 
   dispose() {
