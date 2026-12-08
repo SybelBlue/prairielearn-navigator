@@ -182,27 +182,31 @@ class Resolver implements QuestionFileResolver {
   private async resolveQids(qids: readonly string[]): Promise<void> {
     this.reads.clear(); this.listings.clear(); this.bundles.clear();
     let next = 0;
-    await Promise.all(Array.from({ length: Math.min(8, qids.length) }, async () => {
-      while (next < qids.length) {
-        const qid = qids[next++];
-        this.unindexResolution(qid);
-        try {
-          this.resolutions.set(qid, await this.resolveQuestion(qid));
-        } catch (error) {
-          this.resolutions.set(qid, {
-            files: [],
-            complete: false,
-            diagnostics: [`Resolver failure: ${this.errorMessage(error)}`],
-            dependencies: [],
-            templates: [],
-            elementNames: [],
-          });
+    try {
+      await Promise.all(Array.from({ length: Math.min(8, qids.length) }, async () => {
+        while (next < qids.length) {
+          const qid = qids[next++];
+          this.unindexResolution(qid);
+          try {
+            this.resolutions.set(qid, await this.resolveQuestion(qid));
+          } catch (error) {
+            this.resolutions.set(qid, {
+              files: [],
+              complete: false,
+              diagnostics: [`Resolver failure: ${this.errorMessage(error)}`],
+              dependencies: [],
+              templates: [],
+              elementNames: [],
+            });
+          }
+          const resolution = this.resolutions.get(qid)!;
+          for (const name of resolution.elementNames) { this.addDependent(this.questionsByElement, name, qid); }
+          for (const target of resolution.dependencies) { this.addDependent(this.dependents, target.path, qid); }
         }
-        const resolution = this.resolutions.get(qid)!;
-        for (const name of resolution.elementNames) { this.addDependent(this.questionsByElement, name, qid); }
-        for (const target of resolution.dependencies) { this.addDependent(this.dependents, target.path, qid); }
-      }
-    }));
+      }));
+    } finally {
+      this.reads.clear(); this.listings.clear(); this.bundles.clear();
+    }
   }
 
   private addDependent(map: Map<string, Set<string>>, key: string, qid: string) {
