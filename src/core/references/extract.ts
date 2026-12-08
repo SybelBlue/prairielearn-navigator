@@ -34,6 +34,24 @@ interface SourceFile {
 }
 
 const htmlSnapshots = new WeakMap<SourceFile, HtmlElement[]>();
+const referenceTags = new Set(refSpecs.flatMap((spec) => spec.source === "html" ? [spec.html.tag] : []));
+const referenceElements = new WeakMap<SourceFile, Map<string, HtmlElement[]>>();
+const noElements: readonly HtmlElement[] = [];
+
+/** Reuse tag groups across rules instead of visiting every tag for every spec. */
+function elementsForReference(source: SourceFile, name: string): readonly HtmlElement[] {
+  let groups = referenceElements.get(source);
+  if (!groups) {
+    groups = new Map(); referenceElements.set(source, groups);
+    for (const element of htmlOf(source)) {
+      if (element.closing || !referenceTags.has(element.name)) { continue; }
+      let matches = groups.get(element.name);
+      if (!matches) { groups.set(element.name, matches = []); }
+      matches.push(element);
+    }
+  }
+  return groups.get(name) ?? noElements;
+}
 
 /** Shared across reference rules and element indexing for a source snapshot. */
 export function htmlOf(source: SourceFile): HtmlElement[] {
@@ -80,8 +98,7 @@ export function findFileRefs(
         jsonRefs(spec, spec.json.json, spec.json.base, tree, ctx, refs);
       }
     } else {
-      for (const element of htmlOf(source)) {
-        if (element.closing || element.name !== spec.html.tag) { continue; }
+      for (const element of elementsForReference(source, spec.html.tag)) {
         const ref = htmlRef(spec, element, ctx);
         if (ref) {
           refs.push(ref);

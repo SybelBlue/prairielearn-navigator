@@ -144,30 +144,30 @@ function tagEndLookup(source: string, from: number): (offset: number) => number 
 
 /** Index of the ">" closing a tag whose attributes start at `from`, skipping quoted values. */
 function tagEnd(source: string, from: number): number {
-  let quote: string | undefined;
-  let value = false, unquoted = false;
   for (let i = from; i < source.length; i++) {
-    const c = source[i];
-    if (quote) {
-      if (c === quote) {
-        quote = undefined;
+    const c = source.charCodeAt(i);
+    if (c === 62) { return i; }
+    if (c === 60) { return -1; } // Nested opener outside a quoted value.
+    if (c !== 61) { continue; }
+    while (isSpace(source.charCodeAt(i + 1))) { i++; }
+    const quote = source[++i];
+    if (quote === '"' || quote === "'") {
+      // Jump across the complete value in native code, including any fake tags.
+      i = source.indexOf(quote, i + 1);
+      if (i === -1) { return -1; }
+    } else {
+      for (; i < source.length && !isSpace(source.charCodeAt(i)); i++) {
+        const c = source.charCodeAt(i);
+        if (c === 62) { return i; }
+        if (c === 60) { return -1; }
       }
-    } else if (c === "<") {
-      return -1; // A nested opener means the preceding tag-like text was malformed.
-    } else if (c === ">") {
-      return i;
-    } else if (value) {
-      if (/\s/.test(c)) { continue; }
-      value = false;
-      if (c === '"' || c === "'") { quote = c; }
-      else { unquoted = true; }
-    } else if (unquoted) {
-      if (/\s/.test(c)) { unquoted = false; }
-    } else if (c === "=") {
-      value = true;
     }
   }
   return -1;
+}
+
+function isSpace(code: number): boolean {
+  return code === 32 || (code >= 9 && code <= 13) || (code >= 160 && /\s/.test(String.fromCharCode(code)));
 }
 
 function parseAttributes(attrs: string, offset: number): Map<string, HtmlAttribute> {
