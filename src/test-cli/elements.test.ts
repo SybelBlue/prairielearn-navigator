@@ -6,7 +6,7 @@ import { afterEach, test } from "vitest";
 import { defaultAnalysisLimits, textLimitViolation } from "../core/analysisLimits";
 import { loadConfig } from "../core/config";
 import { positionLookup } from "../core/diagnostic";
-import { scanHtml } from "../core/html";
+import { scanHtml, scanHtmlAsync } from "../core/html";
 import { createQuestionFileResolver } from "../core/questionFileResolver";
 import { ReferenceIndex } from "../core/referenceIndex";
 import { runRules } from "../core/rules/run";
@@ -36,6 +36,28 @@ test("scanner ignores comments, raw text, quoted fake tags, and distinguishes cl
   const position = positionLookup("a\r\nb\rc\nd");
   assert.deepEqual(position(3), { line: 2, column: 1 });
   assert.deepEqual(position(7), { line: 4, column: 1 });
+});
+
+test("stray unterminated tags do not hide later elements, file checks, or dependencies", async () => {
+  const root = fixture();
+  write(root, "infoCourse.json", "{}");
+  write(root, "questions/q/info.json", "{}");
+  const html = "<p>Is 3 <x for x's value?</p><pl-figure file-name=\"missing.png\"><my-el/>";
+  write(root, "questions/q/question.html", html);
+  write(root, "elements/my-el/info.json", '{"controller":"main.py"}');
+  write(root, "elements/my-el/main.py", "pass");
+  assert.deepEqual(scanHtml(html, false).map((tag) => tag.name), ["p", "pl-figure", "my-el"]);
+  assert.deepEqual((await scanHtmlAsync(html)).map((tag) => tag.name), ["p", "pl-figure", "my-el"]);
+  const index = new ReferenceIndex(root, "2026-01-01");
+  index.update(path.join(root, "questions/q/question.html"), html);
+  assert.equal(index.elementUsageCount("my-el").uses, 1);
+  assert.equal(index.usesIn(path.join(root, "questions/q/question.html"))[0]?.ref.value, "missing.png");
+  const resolver = createQuestionFileResolver({ courseRoot: root, questions: [{ qid: "q", directory: "questions/q" }] });
+  assert.ok((await resolver.resolveAll()).get("q")?.files.some((file) => file.path === "elements/my-el/main.py"));
+  // Each failed opener must not rescan the same tail (quadratic recovery).
+  const start = performance.now();
+  assert.equal(scanHtml("<x ".repeat(100_000) + "'\n<my-el/>").at(-1)?.name, "my-el");
+  assert.ok(performance.now() - start < 1000);
 });
 
 test("element occurrences survive definition creation/removal without rescanning HTML", () => {

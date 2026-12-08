@@ -44,16 +44,19 @@ export function findElements(text: string, tagName: string): HtmlElement[] {
 
 /** One forward pass; attributes are parsed only when requested. */
 export function scanHtml(source: string, includeClosing = true): HtmlElement[] {
-  return [...scanTags(source, includeClosing)];
+  const tags: HtmlElement[] = [];
+  for (const tag of scanTags(source, includeClosing)) { if (tag) { tags.push(tag); } }
+  return tags;
 }
 
 /** Same tokenizer, cooperatively drained by editor/background callers. */
 export async function scanHtmlAsync(source: string, includeClosing = false, isCurrent = () => true): Promise<HtmlElement[]> {
   const tags: HtmlElement[] = [];
+  let steps = 0;
   let started = performance.now();
   for (const tag of scanTags(source, includeClosing)) {
-    tags.push(tag);
-    if (tags.length % 128 === 0) {
+    if (tag) { tags.push(tag); }
+    if (++steps % 128 === 0) {
       if (!isCurrent()) { return []; }
       // Leave room in the 16ms budget for committing the prepared graph.
       if (performance.now() - started >= 4) {
@@ -64,8 +67,9 @@ export async function scanHtmlAsync(source: string, includeClosing = false, isCu
   return tags;
 }
 
-function* scanTags(source: string, includeClosing: boolean): Generator<HtmlElement> {
+function* scanTags(source: string, includeClosing: boolean): Generator<HtmlElement | undefined> {
   const names = /<!--|<\/?([a-zA-Z][\w:.-]*)/g;
+  let recoverEnd: ((from: number) => number) | undefined;
   for (let match; (match = names.exec(source));) {
     const start = match.index;
     // Comments may contain arbitrary tag-looking text.
@@ -77,11 +81,15 @@ function* scanTags(source: string, includeClosing: boolean): Generator<HtmlEleme
     }
     const attrsOffset = start + match[0].length;
     if (!/[\s/>]/.test(source[attrsOffset] ?? "")) {
+      yield undefined;
       continue; // e.g. <pl-figure-like
     }
-    const end = tagEnd(source, attrsOffset);
+    const end = recoverEnd ? recoverEnd(attrsOffset) : tagEnd(source, attrsOffset);
     if (end === -1) {
-      break; // unterminated: nothing after it can be a complete tag either
+      // Recover later tags without repeatedly scanning the malformed tail.
+      recoverEnd ??= tagEndLookup(source, attrsOffset);
+      yield undefined;
+      continue;
     }
     const closing = source[start + 1] === "/";
     const name = match[1].toLowerCase();
@@ -95,6 +103,31 @@ function* scanTags(source: string, includeClosing: boolean): Generator<HtmlEleme
       names.lastIndex = close.exec(source)?.index ?? source.length;
     }
   }
+}
+
+/**
+ * After a failed scan, precompute end positions at quotes and '>' once.
+ * Queries arrive in increasing offset order, so recovery remains linear.
+ */
+function tagEndLookup(source: string, from: number): (offset: number) => number {
+  const positions: number[] = [];
+  const special = /['">]/g;
+  special.lastIndex = from;
+  for (let match; (match = special.exec(source));) { positions.push(match.index); }
+  const ends = new Int32Array(positions.length + 1);
+  ends[positions.length] = -1;
+  let single = -1, double = -1;
+  for (let i = positions.length - 1; i >= 0; i--) {
+    const character = source[positions[i]];
+    if (character === ">") { ends[i] = positions[i]; }
+    else if (character === "'") { ends[i] = single === -1 ? -1 : ends[single + 1]; single = i; }
+    else { ends[i] = double === -1 ? -1 : ends[double + 1]; double = i; }
+  }
+  let cursor = 0;
+  return (offset) => {
+    while (cursor < positions.length && positions[cursor] < offset) { cursor++; }
+    return ends[cursor];
+  };
 }
 
 /** Index of the ">" closing a tag whose attributes start at `from`, skipping quoted values. */
