@@ -243,6 +243,30 @@ test("a failed catalog version lookup can recover in the same store", async () =
   assert.equal(lookups, 2);
 });
 
+for (const catalogDelay of [0, 5 * 60_000 - 1000]) {
+  test(`catalog retry shares a schema lookup deadline after a ${catalogDelay}ms delay`, async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const start = Date.now(), root = fixture();
+    let lookups = 0;
+    const store = new SchemaStore({ cacheDir: root, fetch: async (url) => {
+      const failed = url.includes("/commits?") && ++lookups === 1;
+      const body = url.includes("/commits?") ? [{ sha: "a".repeat(40) }]
+        : url.includes("/contents/docs/elements") ? []
+        : url.includes("/contents/") ? [{ name: "pl-thing", type: "dir", sha: "b".repeat(40) }] : {};
+      return { ok: !failed, status: failed ? 403 : 200, text: async () => JSON.stringify(body), json: async () => body };
+    } });
+    assert.equal(await store.get("infoQuestion", "2026-01-01"), undefined);
+    vi.setSystemTime(start + catalogDelay);
+    assert.equal(await store.getElements("2026-01-01"), undefined);
+    vi.setSystemTime(start + 5 * 60_000 - 1);
+    assert.equal(await store.getElements("2026-01-01"), undefined);
+    assert.equal(lookups, 1);
+    vi.setSystemTime(start + 5 * 60_000);
+    assert.equal((await store.getElements("2026-01-01"))?.has("pl-thing"), true);
+    assert.equal(lookups, 2);
+  });
+}
+
 test("resolver links element bundles, extensions, inherited uses, and targeted invalidation", async () => {
   const root = fixture();
   write(root, "infoCourse.json", "{}");

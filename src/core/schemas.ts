@@ -99,7 +99,9 @@ export class SchemaStore {
     let pending = this.elements.get(version);
     if (!pending) {
       pending = this.loadElements(version).then((result) => {
-        if (!result?.complete && this.elements.get(version) === pending) { this.elementRetryAt.set(version, Date.now() + retryDelayMs); }
+        if (!result?.complete && this.elements.get(version) === pending) {
+          this.elementRetryAt.set(version, this.resolutionRetryAt.get(version) ?? Date.now() + retryDelayMs);
+        }
         return result?.catalog;
       });
       this.elements.set(version, pending);
