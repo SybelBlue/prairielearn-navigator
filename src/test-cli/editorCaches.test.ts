@@ -56,6 +56,7 @@ const mock = vi.hoisted(() => {
       tabGroups: { all: groups, onDidChangeTabs: tabs.event },
       onDidChangeActiveTextEditor: new Emitter<unknown>().event,
       showWarningMessage: async () => undefined,
+      showQuickPick: async (items: { label: string; file: string }[]) => items[0],
       showTextDocument: async () => ({}),
     },
     commands: { registerCommand: (name: string, command: (...args: never[]) => unknown) => {
@@ -179,6 +180,23 @@ test("a reused document restores its warning and incomplete status after an over
   assert.equal(warnings.mock.calls.length, 2);
   policy.allowDocument(document as never);
   assert.equal(warnings.mock.calls.length, 2);
+});
+
+test("selecting an already warned file from the status list offers Analyse Anyway again", async () => {
+  mock.settings.set("analysis.maxFileLines", 1);
+  const uri = mock.vscode.Uri.file(write("questions/q/question.html", "x\nx"));
+  const document = { uri, version: 1, lineCount: 2 };
+  mock.vscode.window.activeTextEditor = { document };
+  const warnings = vi.spyOn(mock.vscode.window, "showWarningMessage");
+  policy.allowDocument(document as never);
+  assert.equal(warnings.mock.calls.length, 1);
+  await mock.commands.get("prairielearn-navigator.reviewSkippedFiles")!();
+  assert.equal(warnings.mock.calls.length, 2);
+  policy.allowDocument(document as never);
+  assert.equal(warnings.mock.calls.length, 2);
+  await mock.commands.get("prairielearn-navigator.reviewSkippedFiles")!();
+  assert.equal(warnings.mock.calls.length, 3);
+  assert.equal(policy.completeFor(root), false);
 });
 
 test("virtual documents neither measure nor change working-file skip state", async () => {

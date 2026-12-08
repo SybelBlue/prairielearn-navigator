@@ -51,7 +51,12 @@ export class AnalysisPolicy implements vscode.Disposable {
       }),
       vscode.commands.registerCommand("prairielearn-navigator.reviewSkippedFiles", async () => {
         const file = await vscode.window.showQuickPick([...this.skipped.keys()].map((file) => ({ label: vscode.workspace.asRelativePath(file), file })), { placeHolder: "Files with paused automatic analysis" });
-        if (file) { await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(file.file)); this.notify(vscode.Uri.file(file.file)); }
+        if (file) {
+          const uri = vscode.Uri.file(file.file);
+          this.warned.delete(uri.toString());
+          await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri));
+          this.notify(uri);
+        }
       }),
     ];
   }
