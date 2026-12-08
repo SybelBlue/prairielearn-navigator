@@ -73,6 +73,8 @@ import { QuestionCache } from "../filewatchers/questionCache";
 import { automaticText } from "../providers/fileEdits";
 import { ElementProvider } from "../providers/elements";
 import * as html from "../core/html";
+import { courseRelativePath } from "../core/courseFiles";
+import { isCheckable } from "../core/rules/run";
 
 let root: string;
 let policy: AnalysisPolicy;
@@ -100,9 +102,28 @@ async function questionCache() {
 beforeEach(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), "pl-editor-cache-"));
   mock.settings.clear(); mock.documents.length = 0; mock.files.length = 0; mock.watchers.length = 0;
-  policy = new AnalysisPolicy(); disposables.push(policy);
+  policy = new AnalysisPolicy((uri) => isCheckable(courseRelativePath(root, uri.fsPath))); disposables.push(policy);
 });
 afterEach(() => { vi.restoreAllMocks(); disposables.splice(0).reverse().forEach((d) => d.dispose()); vi.useRealTimers(); fs.rmSync(root, { recursive: true, force: true }); });
+
+test("large files outside analysis inputs neither get measured nor make the course incomplete", async () => {
+  mock.settings.set("analysis.maxFileLines", 1);
+  mock.settings.set("analysis.maxFileSizeKB", 1);
+  const guarded = policy.guard({ provideCodeLenses: (_document: unknown) => ["lens"] });
+  for (const file of ["clientFilesCourse/data.csv", "clientFilesCourse/min.js", "questions/q/server.py"]) {
+    const uri = mock.vscode.Uri.file(write(file, "x".repeat(2048)));
+    const getText = vi.fn(() => { throw new Error("Non-input was measured"); });
+    const document = { uri, version: 1, lineCount: 20_000, getText };
+    assert.deepEqual(await guarded.provideCodeLenses(document), ["lens"]);
+    assert.equal(getText.mock.calls.length, 0);
+    assert.equal(await policy.readText(uri.fsPath), undefined);
+    mock.closes.fire(document);
+    assert.equal(policy.completeFor(root), true);
+  }
+  const uri = mock.vscode.Uri.file(write("questions/q/question.html", "x\nx"));
+  assert.equal(policy.allowDocument({ uri, version: 1, lineCount: 2 } as never), false);
+  assert.equal(policy.completeFor(root), false);
+});
 
 test("excluded assessments and course definitions remain indexed without limit skips", async () => {
   write("infoCourse.json", '{"tags":[{"name":"defined"}]}');

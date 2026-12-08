@@ -44,6 +44,8 @@ import { debounceMsForExtensionMode } from "./timing";
 import { AnalysisPolicy } from "./analysisPolicy";
 import { ElementProvider } from "./providers/elements";
 import { isExcluded } from "./core/config";
+import { courseRelativePath } from "./core/courseFiles";
+import { isCheckable } from "./core/rules/run";
 
 // This method is called when your extension is activated
 // Your extension is activated the very first time the command is executed
@@ -64,9 +66,12 @@ export function activate(context: vscode.ExtensionContext) {
 
   // setup caches
   const debounceMs = debounceMsForExtensionMode(context.extensionMode);
-  const policy = new AnalysisPolicy();
-  const guard = <T extends object>(provider: T): T => policy.guard(provider);
   const courseCache = new CourseCache();
+  const policy = new AnalysisPolicy((uri) => {
+    const root = courseCache.getCourseIdFor(uri);
+    return !!root && isCheckable(courseRelativePath(root, uri.fsPath));
+  });
+  const guard = <T extends object>(provider: T): T => policy.guard(provider);
   const instanceCache = new CourseInstanceCache(courseCache);
   const questionCache = new QuestionCache(courseCache);
   const questionSourceSwitcher = new QuestionSourceSwitcher(questionCache);

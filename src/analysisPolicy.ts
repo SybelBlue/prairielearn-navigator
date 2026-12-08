@@ -20,7 +20,7 @@ export class AnalysisPolicy implements vscode.Disposable {
   private readonly status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 10);
   private readonly disposables: vscode.Disposable[];
 
-  constructor() {
+  constructor(private readonly isInput: (uri: vscode.Uri) => boolean) {
     current = this;
     this.status.command = "prairielearn-navigator.reviewSkippedFiles";
     this.disposables = [
@@ -86,6 +86,7 @@ export class AnalysisPolicy implements vscode.Disposable {
   }
 
   allowDocument(doc: vscode.TextDocument, respectExcludes = true): boolean {
+    if (!this.isInput(doc.uri)) { return true; }
     if (respectExcludes && this.excluded(doc.uri)) { return false; }
     if (this.overrides.has(doc.uri.toString())) { return true; }
     const cached = this.documents.get(doc);
@@ -188,6 +189,7 @@ export class AnalysisPolicy implements vscode.Disposable {
   }
 
   private record(uri: vscode.Uri, violation: AnalysisLimitViolation | undefined) {
+    if (!this.isInput(uri)) { return; }
     const wasSkipped = this.skipped.has(uri.fsPath);
     if (violation) { this.skipped.set(uri.fsPath, violation); this.notify(uri); }
     else { this.skipped.delete(uri.fsPath); }
