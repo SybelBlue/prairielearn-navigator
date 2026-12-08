@@ -544,3 +544,19 @@ for (const reenableDuringScan of [false, true]) {
     assert.equal(scan.mock.calls.length, 2);
   });
 }
+
+test("document links attempt an unavailable built-in catalog once per request", async () => {
+  const { cache } = referenceCache();
+  const getElements = vi.fn(async () => undefined);
+  const provider = new ElementProvider({ getCourseIdFor: () => root } as unknown as CourseCache, {
+    onChanged: new mock.Emitter<void>().event, configFor: () => loadConfig(root).config,
+    schemasFor: () => ({ getElements }), reportSchemaProblems() {},
+  } as unknown as ConfigProvider, cache);
+  disposables.push(provider);
+  const model = { uri: mock.vscode.Uri.file(write("questions/q/question.html", "")), version: 1,
+    getText: () => Array.from({ length: 20 }, (_, i) => `<tag-${i}/>`).join("") };
+  assert.deepEqual(await provider.provideDocumentLinks(model as never), []);
+  assert.equal(getElements.mock.calls.length, 1);
+  await provider.provideDocumentLinks(model as never);
+  assert.equal(getElements.mock.calls.length, 2);
+});

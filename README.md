@@ -144,6 +144,8 @@ corresponding diagnostic severity setting, to change this policy. Built-in names
 and documentation are cached for the configured PrairieLearn version alongside
 schemas. If that catalog is unavailable, collision checks and built-in docs links
 are skipped with one warning; custom element features continue working.
+Failed or partial catalog loads retry after five minutes. **Reload Schemas**
+clears the in-memory caches to retry sooner.
 
 These VS Code settings have user, workspace, and folder scope:
 

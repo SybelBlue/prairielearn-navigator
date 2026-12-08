@@ -2,7 +2,7 @@ import * as assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, test } from "vitest";
+import { afterEach, test, vi } from "vitest";
 import { defaultAnalysisLimits, textLimitViolation } from "../core/analysisLimits";
 import { loadConfig } from "../core/config";
 import { positionLookup } from "../core/diagnostic";
@@ -13,7 +13,7 @@ import { runRules } from "../core/rules/run";
 import { SchemaStore } from "../core/schemas";
 
 const roots: string[] = [];
-afterEach(() => roots.splice(0).forEach((root) => fs.rmSync(root, { recursive: true, force: true })));
+afterEach(() => { vi.useRealTimers(); roots.splice(0).forEach((root) => fs.rmSync(root, { recursive: true, force: true })); });
 function fixture() { const root = fs.mkdtempSync(path.join(os.tmpdir(), "pl-elements-")); roots.push(root); return root; }
 function write(root: string, file: string, text: string) { const target = path.join(root, file); fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, text); }
 
@@ -147,6 +147,7 @@ test("catalog fetches names and aliases once, persists offline, and shadowing ob
 });
 
 test("optional docs failures retain the catalog and retry without persisting degraded URLs", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
   const root = fixture(), version = "a".repeat(40);
   let docsRequests = 0;
   const store = new SchemaStore({ cacheDir: root, fetch: async (url) => {
@@ -160,6 +161,9 @@ test("optional docs failures retain the catalog and retry without persisting deg
   assert.equal(fallback?.get("pl_old")?.name, "pl-thing");
   assert.match(fallback!.get("pl-thing")!.docs, /docs\/elements\/index.md$/);
   assert.equal(fs.existsSync(path.join(root, version, "elements.json")), false);
+  assert.equal(await store.getElements(version), fallback);
+  assert.equal(docsRequests, 1);
+  vi.setSystemTime(Date.now() + 5 * 60_000);
   const restored = await store.getElements(version);
   assert.match(restored!.get("pl-thing")!.docs, /docs\/elements\/pl-thing.md$/);
   assert.equal(docsRequests, 2);
@@ -167,6 +171,7 @@ test("optional docs failures retain the catalog and retry without persisting deg
 });
 
 test("a transient element failure preserves other entries and retries the failed metadata", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
   const root = fixture(), version = "a".repeat(40);
   let failingRequests = 0, goodRequests = 0;
   const store = new SchemaStore({ cacheDir: root, fetch: async (url) => {
@@ -183,6 +188,9 @@ test("a transient element failure preserves other entries and retries the failed
   assert.equal(partial?.get("pl_old_good")?.name, "pl-good");
   assert.equal(partial?.has("pl-retry"), false);
   assert.equal(fs.existsSync(path.join(root, version, "elements.json")), false);
+  assert.equal(await store.getElements(version), partial);
+  assert.equal(failingRequests, 1);
+  vi.setSystemTime(Date.now() + 5 * 60_000);
   const restored = await store.getElements(version);
   assert.equal(restored?.get("pl_old_retry")?.name, "pl-retry");
   assert.equal(failingRequests, 2); assert.equal(goodRequests, 1);
@@ -190,6 +198,7 @@ test("a transient element failure preserves other entries and retries the failed
 });
 
 test("a failed catalog version lookup can recover in the same store", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
   const root = fixture(); let lookups = 0;
   const store = new SchemaStore({ cacheDir: root, fetch: async (url) => {
     const failed = url.includes("/commits?") && ++lookups === 1;
@@ -199,6 +208,9 @@ test("a failed catalog version lookup can recover in the same store", async () =
     return { ok: !failed, status: failed ? 403 : 200, text: async () => JSON.stringify(body), json: async () => body };
   } });
   assert.equal(await store.getElements("2026-01-01"), undefined);
+  assert.equal(await store.getElements("2026-01-01"), undefined);
+  assert.equal(lookups, 1);
+  vi.setSystemTime(Date.now() + 5 * 60_000);
   assert.equal((await store.getElements("2026-01-01"))?.has("pl-thing"), true);
   assert.equal(lookups, 2);
 });

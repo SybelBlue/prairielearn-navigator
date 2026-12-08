@@ -18,6 +18,7 @@ const schemaDirs = [
   "schemas/schemas",
 ];
 const schemaCacheDirectory = /^(?:[0-9a-f]{40}|master-\d{4}-\d{2}-\d{2})$/;
+const retryDelayMs = 5 * 60_000;
 
 /** Removes the files Navigator owns without disturbing other cache contents. */
 export function clearSchemaCache(cacheDir: string) {
@@ -79,6 +80,8 @@ export class SchemaStore {
   private readonly loading = new Map<string, Promise<LoadedSchema | undefined>>();
   private readonly resolving = new Map<PlVersion, Promise<ResolvedVersion | undefined>>();
   private readonly elements = new Map<PlVersion, Promise<BuiltinElements | undefined>>();
+  private readonly elementRetryAt = new Map<PlVersion, number>();
+  private readonly resolutionRetryAt = new Map<PlVersion, number>();
 
   constructor(private readonly options: SchemaStoreOptions) {
     this.fetch = options.fetch ?? (globalThis.fetch as Fetch);
@@ -89,10 +92,14 @@ export class SchemaStore {
   }
 
   getElements(version: PlVersion): Promise<BuiltinElements | undefined> {
+    const retryAt = this.elementRetryAt.get(version);
+    if (retryAt !== undefined && Date.now() >= retryAt) {
+      this.elements.delete(version); this.elementRetryAt.delete(version);
+    }
     let pending = this.elements.get(version);
     if (!pending) {
       pending = this.loadElements(version).then((result) => {
-        if (!result?.complete && this.elements.get(version) === pending) { this.elements.delete(version); }
+        if (!result?.complete && this.elements.get(version) === pending) { this.elementRetryAt.set(version, Date.now() + retryDelayMs); }
         return result?.catalog;
       });
       this.elements.set(version, pending);
@@ -219,10 +226,14 @@ export class SchemaStore {
   }
 
   private resolve(version: PlVersion): Promise<ResolvedVersion | undefined> {
+    const retryAt = this.resolutionRetryAt.get(version);
+    if (retryAt !== undefined && Date.now() >= retryAt) {
+      this.resolving.delete(version); this.resolutionRetryAt.delete(version);
+    }
     let pending = this.resolving.get(version);
     if (!pending) {
       pending = this.resolveUncached(version).then((result) => {
-        if (!result && this.resolving.get(version) === pending) { this.resolving.delete(version); }
+        if (!result && this.resolving.get(version) === pending) { this.resolutionRetryAt.set(version, Date.now() + retryDelayMs); }
         return result;
       });
       this.resolving.set(version, pending);

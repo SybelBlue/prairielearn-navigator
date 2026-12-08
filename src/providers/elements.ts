@@ -88,11 +88,12 @@ export class ElementProvider implements vscode.DefinitionProvider, vscode.Docume
     if (!tags.length || !this.courses.getCourseIdFor(document.uri)) { return []; }
     const targets = new Map<string, vscode.Uri | undefined>();
     let catalog: Awaited<ReturnType<ElementProvider["builtins"]>>;
+    let loaded = false;
     for (const name of new Set(tags.map((tag) => tag.name))) {
       const custom = await this.custom(document, name);
       if (custom) { targets.set(name, this.target(custom)); }
       else {
-        catalog ??= await this.builtins(document);
+        if (!loaded) { catalog = await this.builtins(document); loaded = true; }
         const builtin = catalog?.get(name);
         targets.set(name, builtin ? vscode.Uri.parse(builtin.docs) : undefined);
       }
