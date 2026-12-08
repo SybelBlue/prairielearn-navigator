@@ -46,7 +46,12 @@ export class QuestionCache {
     };
 
     this.disposables.push(
-      ...(analysisPolicy() ? [analysisPolicy()!.onChanged(() => { this.rebuildPending = true; this.notifyPending = true; this.scheduleUpdate(); })] : []),
+      ...(analysisPolicy() ? [analysisPolicy()!.onChanged(({ uri, configuration }) => {
+        if (uri) { queue(uri); }
+        else if (configuration?.affectsConfiguration("prairielearn-navigator.analysis")) {
+          this.rebuildPending = true; this.notifyPending = true; this.scheduleUpdate();
+        }
+      })] : []),
       this.fileWatcher.onUpdated((event) => {
         if (event.type === "refreshed") { this.rebuildPending = true; }
         else if (path.basename(event.uri.fsPath) === "info.json") { this.pendingUris.set(event.uri.fsPath, event.uri); }

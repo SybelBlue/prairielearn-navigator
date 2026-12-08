@@ -47,18 +47,20 @@ const mock = vi.hoisted(() => {
         return { onDidCreate: watcher.create.event, onDidChange: watcher.change.event, onDidDelete: watcher.remove.event, dispose() {} };
       },
       asRelativePath: (uri: Uri) => uri.fsPath,
+      openTextDocument: async (uri: Uri) => ({ uri }),
     },
     window: {
       createStatusBarItem: () => ({ text: "", tooltip: "", command: "", show() {}, hide() {}, dispose() {} }),
       tabGroups: { all: [], onDidChangeTabs: tabs.event },
       onDidChangeActiveTextEditor: new Emitter<unknown>().event,
       showWarningMessage: async () => undefined,
+      showTextDocument: async () => ({}),
     },
     commands: { registerCommand: (name: string, command: (...args: never[]) => unknown) => {
       commands.set(name, command); return { dispose: () => commands.delete(name) };
     } },
   };
-  return { vscode, settings, documents, files, changes, textChanges, closes, tabs, watchers, Emitter };
+  return { vscode, settings, documents, files, changes, textChanges, closes, tabs, commands, watchers, Emitter };
 });
 vi.mock("vscode", () => mock.vscode);
 
@@ -74,10 +76,10 @@ let root: string;
 let policy: AnalysisPolicy;
 const disposables: { dispose(): void }[] = [];
 function write(file: string, text: string) { const target = path.join(root, file); fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, text); return target; }
-function referenceCache() {
+function referenceCache(getRoot: (uri: { fsPath: string }) => string = () => root) {
   const courseChanges = new mock.Emitter<string[]>();
   const configChanges = new mock.Emitter<void>();
-  const cache = new ReferenceIndexCache({ getCourseIdFor: () => root, onUpdated: courseChanges.event } as unknown as CourseCache,
+  const cache = new ReferenceIndexCache({ getCourseIdFor: getRoot, onUpdated: courseChanges.event } as unknown as CourseCache,
     { configFor: () => loadConfig(root).config, onChanged: configChanges.event } as unknown as ConfigProvider, 0);
   disposables.push(cache);
   return { cache, configChanges };
@@ -266,4 +268,36 @@ test("interactive providers and their metadata reads ignore diagnostic exclusion
   model.version++; model.lineCount = 2;
   assert.equal(await guarded.provideHover(model as never), undefined);
   assert.equal(provideHover.mock.calls.length, 1);
+});
+
+test("a file override preserves existing course indexes and reads only that file", async () => {
+  const first = write("infoCourse.json", "{}");
+  const target = write("questions/q/question.html", "<my-el/>");
+  write("other/infoCourse.json", "{}");
+  write("other/questions/other/question.html", "<other-el/>");
+  const otherRoot = path.join(root, "other");
+  const other = mock.vscode.Uri.file(path.join(otherRoot, "infoCourse.json"));
+  const { cache } = referenceCache((uri) => uri.fsPath.startsWith(otherRoot + path.sep) ? otherRoot : root);
+  const initial = await cache.whenIndexed(mock.vscode.Uri.file(first));
+  const unrelated = await cache.whenIndexed(other);
+  const read = vi.spyOn(policy, "readText");
+  const updated = new Promise<void>((resolve) => cache.onChanged(() => resolve()));
+  await mock.commands.get("prairielearn-navigator.analyseFileAnyway")!(mock.vscode.Uri.file(target) as never);
+  await updated;
+  assert.equal(await cache.whenIndexed(mock.vscode.Uri.file(first)), initial);
+  assert.equal(await cache.whenIndexed(other), unrelated);
+  assert.deepEqual(read.mock.calls.map(([file]) => file), [target]);
+});
+
+test("unrelated editor settings do not invalidate analysis or course configuration", () => {
+  const config = new ConfigProvider({} as never); disposables.push(config);
+  let analysisChanges = 0, configChanges = 0;
+  policy.onChanged(() => analysisChanges++); config.onChanged(() => configChanges++);
+  const change = (key: string) => mock.changes.fire({ affectsConfiguration: (section) => key === section || key.startsWith(section + ".") });
+  change("prairielearn-navigator.uuidCommand");
+  assert.equal(analysisChanges, 0); assert.equal(configChanges, 0);
+  change("prairielearn-navigator.analysis.maxFileLines");
+  assert.equal(analysisChanges, 1); assert.equal(configChanges, 0);
+  change("prairielearn-navigator.diagnostics.schema");
+  assert.equal(analysisChanges, 1); assert.equal(configChanges, 1);
 });

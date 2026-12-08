@@ -78,7 +78,8 @@ export class ConfigProvider {
       watcher.onDidChange(invalidate),
       watcher.onDidDelete(invalidate),
       vscode.workspace.onDidChangeConfiguration((e) => {
-        if (e.affectsConfiguration(section)) {
+        const configKeys = [...keys, ...Object.values(vscodeRuleSettings), ...Object.values(legacyVscodeRuleSettings)];
+        if (configKeys.some((key) => e.affectsConfiguration(`${section}.${key}`))) {
           this.reset(false);
         }
       })

@@ -189,4 +189,25 @@ suite("Element analysis controls", () => {
       fs.rmSync(directory, { recursive: true, force: true });
     }
   });
+
+  test("Analyse Anyway leaves unrelated Problems entries visible", async function () {
+    this.timeout(15_000);
+    const directory = path.join(course, "questions/reviewScopedOverride");
+    const uri = vscode.Uri.file(path.join(directory, "question.html"));
+    const stable = vscode.Uri.file(path.join(course, "questions/deps/info.json"));
+    await waitFor(() => diagnostics(stable), (items) => items.length > 0);
+    try {
+      write(path.join(directory, "info.json"), '{"uuid":"00000000-0000-0000-0000-000000000996","title":"Scoped override","type":"v3","topic":"T"}');
+      write(uri.fsPath, "x\n".repeat(10_001) + '<pl-figure file-name="missing.png"/>');
+      await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri));
+      assert.deepEqual(await vscode.commands.executeCommand("vscode.executeLinkProvider", uri), []);
+      await vscode.commands.executeCommand("prairielearn-navigator.analyseFileAnyway", uri);
+      assert.ok(diagnostics(stable).length > 0);
+      await waitFor(() => diagnostics(uri), (items) => items.some((item) => item.code === "prairielearn-navigator/pl-figure-file-exist"));
+      assert.ok(diagnostics(stable).length > 0);
+    } finally {
+      await vscode.commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
 });

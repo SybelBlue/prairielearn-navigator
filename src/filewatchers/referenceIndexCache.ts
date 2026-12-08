@@ -46,7 +46,13 @@ export class ReferenceIndexCache {
     // Targets can be any file (images, css, ...), so watch everything
     const watcher = vscode.workspace.createFileSystemWatcher("**/*");
     this.disposables.push(
-      ...(analysisPolicy() ? [analysisPolicy()!.onChanged(() => {
+      ...(analysisPolicy() ? [analysisPolicy()!.onChanged(({ uri }) => {
+        if (uri) {
+          const root = this.courseCache.getCourseIdFor(uri);
+          if (this.indexes.has(root)) { void this.refresh(uri, undefined); }
+          else if (this.building.has(root)) { this.building.delete(root); void this.build(root); }
+          return;
+        }
         const roots = [...this.indexes.keys(), ...this.building.keys()];
         this.indexes.clear(); this.building.clear();
         for (const root of new Set(roots)) { void this.build(root); }

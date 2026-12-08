@@ -62,9 +62,14 @@ export class RuleDiagnosticCollection {
     configs.onChanged(() => this.scheduleCheckAll());
     courseCache.onUpdated(() => this.scheduleCheckAll());
     this.scheduleCheckAll();
-    analysisPolicy()?.onChanged(() => {
+    analysisPolicy()?.onChanged(({ uri }) => {
+      if (uri) {
+        this.generation.set(uri.fsPath, (this.generation.get(uri.fsPath) ?? 0) + 1);
+        void this.checkFile(uri.fsPath);
+        return;
+      }
       this.generation.forEach((generation, file) => this.generation.set(file, generation + 1));
-      this.collection.clear(); this.courseCollection.clear(); this.scheduleCheckAll();
+      this.scheduleCheckAll();
     });
   }
 

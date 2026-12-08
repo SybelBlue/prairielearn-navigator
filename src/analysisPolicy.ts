@@ -5,6 +5,7 @@ import { AnalysisLimits, AnalysisLimitViolation, analysisLimit, defaultAnalysisL
 
 let current: AnalysisPolicy | undefined;
 export function analysisPolicy(): AnalysisPolicy | undefined { return current; }
+export interface AnalysisPolicyChange { uri?: vscode.Uri; configuration?: vscode.ConfigurationChangeEvent }
 
 /** Editor-only gate. Explicit CLI/library operations never use this service. */
 export class AnalysisPolicy implements vscode.Disposable {
@@ -12,7 +13,7 @@ export class AnalysisPolicy implements vscode.Disposable {
   private readonly warned = new Set<string>();
   private readonly skipped = new Map<string, AnalysisLimitViolation>();
   private readonly documents = new WeakMap<vscode.TextDocument, { version: number; revision: number; allowed: boolean }>();
-  private readonly changed = new vscode.EventEmitter<void>();
+  private readonly changed = new vscode.EventEmitter<AnalysisPolicyChange>();
   readonly onChanged = this.changed.event;
   revision = 0;
   private excluded: (uri: vscode.Uri) => boolean = () => false;
@@ -24,8 +25,8 @@ export class AnalysisPolicy implements vscode.Disposable {
     this.status.command = "prairielearn-navigator.reviewSkippedFiles";
     this.disposables = [
       vscode.workspace.onDidChangeConfiguration((e) => {
-        if (e.affectsConfiguration("prairielearn-navigator")) {
-          this.revision++; this.skipped.clear(); this.updateStatus(); this.changed.fire();
+        if (["elementAnalysis.enabled", "analysis.maxFileLines", "analysis.maxFileSizeKB"].some((key) => e.affectsConfiguration(`prairielearn-navigator.${key}`))) {
+          this.revision++; this.skipped.clear(); this.updateStatus(); this.changed.fire({ configuration: e });
         }
       }),
       vscode.workspace.onDidCloseTextDocument((doc) => {
@@ -49,7 +50,7 @@ export class AnalysisPolicy implements vscode.Disposable {
         if (!uri) { return; }
         await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri));
         this.overrides.add(uri.toString()); this.skipped.delete(uri.fsPath);
-        this.revision++; this.updateStatus(); this.changed.fire();
+        this.updateStatus(); this.changed.fire({ uri });
       }),
       vscode.commands.registerCommand("prairielearn-navigator.reviewSkippedFiles", async () => {
         const file = await vscode.window.showQuickPick([...this.skipped.keys()].map((file) => ({ label: vscode.workspace.asRelativePath(file), file })), { placeHolder: "Files with paused automatic analysis" });
@@ -64,7 +65,7 @@ export class AnalysisPolicy implements vscode.Disposable {
 
   private closed(uri: vscode.Uri) {
     this.warned.delete(uri.toString());
-    if (this.overrides.delete(uri.toString())) { this.revision++; this.changed.fire(); }
+    if (this.overrides.delete(uri.toString())) { this.changed.fire({ uri }); }
   }
 
   setExcludes(predicate: (uri: vscode.Uri) => boolean) { this.excluded = predicate; }

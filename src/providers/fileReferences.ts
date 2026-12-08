@@ -50,6 +50,7 @@ export class FileReferenceProvider
     };
     courseCache.onUpdated(reset);
     configs.onChanged(reset);
+    analysisPolicy()?.onChanged(({ configuration }) => { if (configuration) { reset(); } });
   }
 
   /** References in `document`, extracted once per document version. */
