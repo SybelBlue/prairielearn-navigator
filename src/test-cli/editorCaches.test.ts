@@ -1,5 +1,6 @@
 import * as assert from "node:assert/strict";
-import * as fs from "node:fs";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, test, vi } from "vitest";
@@ -113,7 +114,7 @@ beforeEach(() => {
   mock.vscode.window.activeTextEditor = undefined;
   policy = new AnalysisPolicy((uri) => isCheckable(courseRelativePath(root, uri.fsPath))); disposables.push(policy);
 });
-afterEach(() => { vi.restoreAllMocks(); disposables.splice(0).reverse().forEach((d) => d.dispose()); vi.useRealTimers(); fs.rmSync(root, { recursive: true, force: true }); });
+afterEach(() => { vi.restoreAllMocks(); syncBuiltinESMExports(); disposables.splice(0).reverse().forEach((d) => d.dispose()); vi.useRealTimers(); fs.rmSync(root, { recursive: true, force: true }); });
 
 test("large files outside analysis inputs neither get measured nor make the course incomplete", async () => {
   mock.settings.set("analysis.maxFileLines", 1);
@@ -141,9 +142,38 @@ test("post-read limits use the violation directly when URI paths are normalized"
   const normalized = new mock.vscode.Uri(file.replace("/Case/", "/case/"));
   vi.spyOn(mock.vscode.Uri, "file").mockReturnValueOnce(normalized);
   // Model a file growing after stat; the caller and recorded URI spellings differ.
-  vi.spyOn(fs.promises, "readFile").mockResolvedValueOnce("x".repeat(2048));
+  const stat = fs.promises.stat.bind(fs.promises);
+  vi.spyOn(fs.promises, "stat").mockImplementationOnce(async (...args) => {
+    const before = await stat(...args); fs.writeFileSync(file, "x".repeat(8 * 1024 * 1024)); return before;
+  });
+  const read = vi.spyOn(fs, "read"), close = vi.spyOn(fs, "close");
+  syncBuiltinESMExports();
   assert.equal(await policy.readText(file), undefined);
   assert.equal(policy.completeFor(root), false);
+  assert.equal(read.mock.calls.length, 1);
+  assert.equal((read.mock.calls[0] as unknown[])[3], 1025);
+  assert.equal(close.mock.calls.length, 1);
+});
+
+test("disk reads stop on the first chunk exceeding the line limit when both limits are set", async () => {
+  mock.settings.set("analysis.maxFileSizeKB", 128);
+  mock.settings.set("analysis.maxFileLines", 3);
+  const file = write("questions/q/question.html", "x\n".repeat(32_768));
+  const read = vi.spyOn(fs, "read"), close = vi.spyOn(fs, "close");
+  syncBuiltinESMExports();
+  assert.equal(await policy.readText(file), undefined);
+  assert.equal(read.mock.calls.length, 1);
+  assert.equal((read.mock.calls[0] as unknown[])[3], 16_384);
+  assert.equal(close.mock.calls.length, 1);
+  assert.equal(policy.completeFor(root), false);
+});
+
+test("bounded disk reads preserve UTF-8 characters split across chunks", async () => {
+  const text = "x".repeat(16_383) + "😀\r\ny";
+  const uri = mock.vscode.Uri.file(write("questions/q/question.html", text));
+  mock.settings.set("analysis.maxFileLines", 2);
+  assert.equal(await policy.readText(uri.fsPath), text);
+  assert.equal(policy.readTextSync(uri), text);
 });
 
 test("line-only disk reads preserve CRLF split across the bounded read chunks", async () => {

@@ -168,16 +168,9 @@ export class AnalysisPolicy implements vscode.Disposable {
       if (!override && limits.maxFileSizeKB && size > limits.maxFileSizeKB * 1024) {
         this.record(uri, { kind: "size", actual: size, limit: limits.maxFileSizeKB * 1024 }); return;
       }
-      if (!override && limits.maxFileLines && !limits.maxFileSizeKB) {
-        const lines = new LineCounter(limits.maxFileLines);
-        const chunks: string[] = [];
-        const stream = fs.createReadStream(file, { encoding: "utf8", highWaterMark: 16_384 });
-        for await (const chunk of stream) {
-          const text = String(chunk); chunks.push(text);
-          const violation = lines.add(text);
-          if (violation) { this.record(uri, violation); stream.destroy(); return; }
-        }
-        this.record(uri, undefined); return chunks.join("");
+      if (!override && (limits.maxFileLines || limits.maxFileSizeKB)) {
+        const { text, violation } = await readBounded(file, limits);
+        this.record(uri, violation); return text;
       }
       const text = await fs.promises.readFile(file, "utf8");
       const violation = override ? undefined : textLimitViolation(text, limits);
@@ -227,4 +220,36 @@ export class AnalysisPolicy implements vscode.Disposable {
   }
 
   dispose() { if (current === this) { current = undefined; } this.disposables.forEach((d) => d.dispose()); this.status.dispose(); this.changed.dispose(); }
+}
+
+/** One promise per file keeps bounded reads cheap for courses with many small inputs. */
+function readBounded(file: string, limits: AnalysisLimits): Promise<{ text?: string; violation?: AnalysisLimitViolation }> {
+  return new Promise((resolve, reject) => fs.open(file, "r", (error, fd) => {
+    if (error) { reject(error); return; }
+    const lines = new LineCounter(limits.maxFileLines);
+    const chunks: Buffer[] = [];
+    const buffer = Buffer.allocUnsafe(16_384);
+    const byteLimit = limits.maxFileSizeKB * 1024;
+    let bytes = 0;
+    const finish = (result: { text?: string; violation?: AnalysisLimitViolation }, error?: NodeJS.ErrnoException | null) => {
+      fs.close(fd, (closeError) => { if (error || closeError) { reject(error || closeError); } else { resolve(result); } });
+    };
+    const read = () => {
+      // Probe at most one byte beyond the size limit, even after a stale stat.
+      const length = byteLimit ? Math.min(buffer.length, byteLimit - bytes + 1) : buffer.length;
+      fs.read(fd, buffer, 0, length, null, (error, n) => {
+        if (error) { finish({}, error); return; }
+        if (!n) { finish({ text: Buffer.concat(chunks).toString("utf8") }); return; }
+        bytes += n;
+        if (byteLimit && bytes > byteLimit) {
+          finish({ violation: { kind: "size", actual: bytes, limit: byteLimit } }); return;
+        }
+        const chunk = buffer.subarray(0, n);
+        const violation = lines.add(chunk.toString("utf8"));
+        if (violation) { finish({ violation }); return; }
+        chunks.push(Buffer.from(chunk)); read();
+      });
+    };
+    read();
+  }));
 }
