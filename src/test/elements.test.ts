@@ -210,4 +210,28 @@ suite("Element analysis controls", () => {
       fs.rmSync(directory, { recursive: true, force: true });
     }
   });
+
+  test("assessment diagnostics inspect excluded target questions using their live text", async function () {
+    this.timeout(15_000);
+    const target = path.join(course, "questions/Archive/reviewReferencedQuestion");
+    const assessment = path.join(course, "courseInstances/Archive/assessments/reviewReferencedQuestion");
+    const uri = vscode.Uri.file(path.join(assessment, "infoAssessment.json"));
+    const settings = vscode.workspace.getConfiguration("prairielearn-navigator");
+    try {
+      write(path.join(target, "info.json"), "{}");
+      write(uri.fsPath, '{"zones":[{"questions":[{"id":"Archive/reviewReferencedQuestion"}]}]}');
+      await settings.update("excludes", ["questions/Archive/**"], vscode.ConfigurationTarget.Workspace);
+      const document = await vscode.workspace.openTextDocument(uri);
+      await vscode.window.showTextDocument(document);
+      await waitFor(() => diagnostics(uri), (items) => items.some((d) => d.message === "incomplete question: missing required html file"));
+      const editor = await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(path.join(target, "info.json")));
+      await editor.edit((edit) => edit.replace(new vscode.Range(new vscode.Position(0, 0), editor.document.positionAt(editor.document.getText().length)), '{"options":{"text":"inline"}}'));
+      await waitFor(() => diagnostics(uri), (items) => !items.some((d) => d.message === "incomplete question: missing required html file"));
+      assert.deepEqual(diagnostics(editor.document.uri), []);
+    } finally {
+      await vscode.commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+      await settings.update("excludes", undefined, vscode.ConfigurationTarget.Workspace);
+      fs.rmSync(target, { recursive: true, force: true }); fs.rmSync(assessment, { recursive: true, force: true });
+    }
+  });
 });

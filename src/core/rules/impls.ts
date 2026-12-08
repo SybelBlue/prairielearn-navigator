@@ -118,7 +118,7 @@ function existsAs(target: string, kind: Exclude<TargetKind, "question">): boolea
 function questionProblem(
   ref: FileRef & { target: string },
   courseRoot: string,
-  canRead?: (file: string) => boolean,
+  readText?: (file: string) => string | undefined,
 ): Omit<Diagnostic, "startOffset" | "endOffset" | "severity"> | undefined {
   const paths = questionFilePathsFromId({ courseId: courseRoot, localId: ref.value });
   const existing = paths.strict();
@@ -135,8 +135,9 @@ function questionProblem(
     };
   }
   if (!existing.questionHtml) {
-    if (canRead && !canRead(existing.infoJson)) { return; }
-    const info = parseJsonc(fs.readFileSync(existing.infoJson, "utf8")) as
+    const text = readText ? readText(existing.infoJson) : fs.readFileSync(existing.infoJson, "utf8");
+    if (text === undefined) { return; }
+    const info = parseJsonc(text) as
       | { options?: { text?: unknown } }
       | undefined;
     if (typeof info?.options?.text !== "string") {
@@ -162,7 +163,7 @@ export function referencesExist(rule: string): RuleImpl {
       if (ref.target === null) {
         diagnostics.push({ ...range, message: ref.problem ?? `invalid path "${ref.value}"`, severity: "error" });
       } else if (ref.spec.target === "question") {
-        const problem = questionProblem(ref as FileRef & { target: string }, ctx.courseRoot, ctx.canRead);
+        const problem = questionProblem(ref as FileRef & { target: string }, ctx.courseRoot, ctx.readText);
         if (problem) {
           diagnostics.push({ ...range, ...problem, severity });
         }

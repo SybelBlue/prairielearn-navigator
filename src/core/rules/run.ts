@@ -54,7 +54,7 @@ export async function runRules(
     references?: ReferenceIndex;
     /** Editor-only policy; headless callers retain full analysis. */
     elements?: boolean;
-    canRead?: (file: string) => boolean;
+    readText?: (file: string) => string | undefined;
     isCurrent?: () => boolean;
   }
 ): Promise<Diagnostic[]> {
@@ -78,7 +78,7 @@ export async function runRules(
     plDate,
     schemas,
     references,
-    canRead: options.canRead,
+    readText: options.readText,
   };
 
   const results = await Promise.all(

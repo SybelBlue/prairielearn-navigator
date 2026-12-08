@@ -249,7 +249,7 @@ export class RuleDiagnosticCollection {
       const diagnostics = await runRules(file, text, {
         courseRoot, config, schemas, references,
         elements: policy?.elementsEnabled(uri),
-        canRead: policy ? (file) => policy.readTextSync(vscode.Uri.file(file)) !== undefined : undefined,
+        readText: policy ? (file) => policy.readTextSync(vscode.Uri.file(file), false) : undefined,
         isCurrent: () => this.generation.get(file) === generation && revision === policy?.revision,
       });
       this.configs.reportSchemaProblems(schemas);

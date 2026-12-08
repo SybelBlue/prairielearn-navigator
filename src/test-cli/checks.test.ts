@@ -72,6 +72,21 @@ test("offsetToPosition is 1-based", () => {
   assert.deepEqual(offsetToPosition("ab\ncd", 4), { line: 2, column: 2 });
 });
 
+test("question completeness reads the supplied live text once and respects a paused target", async () => {
+  const { config } = loadConfig(brokenCourse);
+  const text = '{"zones":[{"questions":[{"id":"noHtml"}]}]}';
+  for (const [targetText, missing] of [["{}", true], ['{"options":{"text":"inline"}}', false], [undefined, false]] as const) {
+    const reads: string[] = [];
+    const diagnostics = await runRules(brokenAssessment, text, {
+      courseRoot: brokenCourse, config: { ...config, rules: { schema: "off" } },
+      schemas: new SchemaStore({ cacheDir: config.schemaCacheDir }),
+      readText: (file) => { reads.push(file); return targetText; },
+    });
+    assert.deepEqual(reads, [path.join(brokenCourse, "questions/noHtml/info.json")]);
+    assert.equal(diagnostics.some((d) => d.message === "incomplete question: missing required html file"), missing);
+  }
+});
+
 test("shared assessment questions skip local checks but still report duplicate ids", async () => {
   const shared = "@lv-calc1/ch3-derivatives/3.16";
   const text = JSON.stringify({
