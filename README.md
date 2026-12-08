@@ -168,6 +168,13 @@ skips; usage counts are marked incomplete and unsupported cross-file diagnostics
 are suppressed while inputs are missing. `excludes` suppresses diagnostics;
 navigation and semantic reference counts still work with excluded files.
 
+Excluded files still contribute references used to check other files and remain
+subject to the automatic-analysis limits. If an excluded archive assessment is
+too large to read, the index stays incomplete: ignoring its unknown references
+could falsely report questions as unused. Select it from the status bar to open
+it and choose **Analyse Anyway**, or raise the folder/workspace limits (use `0`
+to disable a limit) for a persistent configuration change.
+
 These controls apply only to the editor. Explicit CLI and library calls perform
 full analysis, and editor rename/removal commands build complete reference data
 before planning edits.

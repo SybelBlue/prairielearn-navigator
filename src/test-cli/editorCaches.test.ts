@@ -74,7 +74,8 @@ import { automaticText } from "../providers/fileEdits";
 import { ElementProvider } from "../providers/elements";
 import * as html from "../core/html";
 import { courseRelativePath } from "../core/courseFiles";
-import { isCheckable } from "../core/rules/run";
+import { isCheckable, runRules } from "../core/rules/run";
+import { SchemaStore } from "../core/schemas";
 
 let root: string;
 let policy: AnalysisPolicy;
@@ -198,6 +199,30 @@ test("actual oversized excluded files still make reference coverage incomplete",
   const index = (await cache.whenIndexed(mock.vscode.Uri.file(info)))!;
   assert.equal(index.complete, false);
   assert.equal(index.skippedFiles.has(file), true);
+});
+
+test("an oversized excluded assessment cannot produce false unused-question reports", async () => {
+  write("infoCourse.json", "{}");
+  const info = write("questions/q/info.json", '{"title":"Q"}');
+  const assessment = write("courseInstances/Archive/assessments/a/infoAssessment.json", '{\n"zones":[{"questions":[{"id":"q"}]}]\n}');
+  policy.setExcludes((uri) => uri.fsPath === assessment);
+  mock.settings.set("analysis.maxFileLines", 1);
+  const { cache } = referenceCache();
+  const index = (await cache.whenIndexed(mock.vscode.Uri.file(info)))!;
+  const options = { courseRoot: root, config: { ...loadConfig(root).config, rules: { schema: "off" as const } }, schemas: new SchemaStore({ cacheDir: path.join(root, "cache") }) };
+  assert.equal(policy.completeFor(root), false);
+  assert.equal(index.skippedFiles.has(assessment), true);
+  assert.deepEqual(await runRules(info, '{"title":"Q"}', { ...options, references: index }), []);
+  // Pretending the omitted input is complete would produce this false positive.
+  index.skippedFiles.delete(assessment);
+  assert.ok((await runRules(info, '{"title":"Q"}', { ...options, references: index })).some((d) => d.code === "prairielearn-navigator/unused-question"));
+  mock.settings.set("analysis.maxFileLines", 0);
+  mock.changes.fire({ affectsConfiguration: (section) => section === "prairielearn-navigator.analysis.maxFileLines" || section === "prairielearn-navigator.analysis" });
+  const restored = (await cache.whenIndexed(mock.vscode.Uri.file(info)))!;
+  assert.equal(restored.complete, true);
+  assert.equal(policy.completeFor(root), true);
+  assert.equal(restored.usesOf(path.dirname(info)).length, 1);
+  assert.deepEqual(await runRules(info, '{"title":"Q"}', { ...options, references: restored }), []);
 });
 
 for (const change of ["config", "policy"]) {
