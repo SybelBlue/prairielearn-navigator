@@ -22,7 +22,7 @@ export interface HtmlElement {
   attributes: Map<string, HtmlAttribute>;
 }
 
-const attributePattern = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+const attributePattern = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=>`]+)))?/g;
 
 class Tag implements HtmlElement {
   private parsed?: Map<string, HtmlAttribute>;
@@ -121,7 +121,10 @@ function tagEndLookup(source: string, from: number): (offset: number) => number 
   let single = -1, double = -1;
   for (let i = positions.length - 1; i >= 0; i--) {
     const character = source[positions[i]];
-    if (character === "<") { ends[i] = values[i] = unquoted[i] = -1; }
+    if (character === "<") {
+      ends[i] = -1; // Recover nested openers in the attribute-name state.
+      values[i] = unquoted[i] = unquoted[i + 1];
+    }
     else if (character === ">") { ends[i] = values[i] = unquoted[i] = positions[i]; }
     else {
       const whitespace = /\s/.test(character);
@@ -159,7 +162,7 @@ function tagEnd(source: string, from: number): number {
       for (; i < source.length && !isSpace(source.charCodeAt(i)); i++) {
         const c = source.charCodeAt(i);
         if (c === 62) { return i; }
-        if (c === 60) { return -1; }
+        // In an unquoted value, '<' is data rather than a new tag opener.
       }
     }
   }

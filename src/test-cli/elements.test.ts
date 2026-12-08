@@ -86,6 +86,23 @@ test("tag-like math and apostrophes do not hide later figures or custom dependen
   }
 });
 
+test("less-than characters in unquoted values preserve references and element uses", async () => {
+  const root = fixture();
+  const file = path.join(root, "questions/q/question.html");
+  const options = { courseRoot: root, config: { ...loadConfig(root).config, rules: { schema: "off" as const } }, schemas: new SchemaStore({ cacheDir: path.join(root, "cache") }) };
+  for (const prefix of ["", "<x stray "]) {
+    const html = prefix + "<pl-figure file-name=a<b.png>";
+    assert.equal(findElements(html, "pl-figure")[0]?.attributes.get("file-name")?.value, "a<b.png");
+    assert.equal((await scanHtmlAsync(html)).filter((tag) => tag.name === "pl-figure").length, 1);
+    const index = new ReferenceIndex(root, "2026-01-01"); index.update(file, html);
+    assert.equal(index.elementUsageCount("pl-figure").uses, 1);
+    assert.deepEqual(index.usesIn(file).map((use) => use.ref.value), ["a<b.png"]);
+    assert.equal((await runRules(file, html, options)).filter((d) => d.code === "prairielearn-navigator/pl-figure-file-exist").length, 1);
+    const dynamic = findElements(prefix + "<pl-figure file-name={{params.a<b}}>", "pl-figure");
+    assert.equal(dynamic[0]?.attributes.get("file-name")?.value, "{{params.a<b}}");
+  }
+});
+
 test("element occurrences survive definition creation/removal without rescanning HTML", () => {
   const index = new ReferenceIndex("/course", "2026-01-01");
   const file = "/course/questions/q/question.html";
