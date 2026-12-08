@@ -262,4 +262,32 @@ suite("Element analysis controls", () => {
       fs.rmSync(directory, { recursive: true, force: true });
     }
   });
+
+  test("references on plain and built-in HTML tags retain the question-file fallback", async function () {
+    this.timeout(15_000);
+    const question = path.join(course, "questions/reviewHtmlReferences");
+    const assessment = path.join(course, "courseInstances/Archive/assessments/reviewHtmlReferences");
+    const element = path.join(course, "elements/review-html-ref");
+    const uri = vscode.Uri.file(path.join(question, "question.html"));
+    const assessmentFile = path.join(assessment, "infoAssessment.json");
+    try {
+      write(path.join(question, "info.json"), "{}");
+      write(uri.fsPath, "<div><p><pl-figure/><review-html-ref/></p></div>");
+      write(assessmentFile, '{"zones":[{"questions":[{"id":"reviewHtmlReferences"}]}]}');
+      write(path.join(element, "info.json"), "{}");
+      const document = await vscode.workspace.openTextDocument(uri);
+      await vscode.window.showTextDocument(document);
+      for (const name of ["div", "p", "pl-figure"]) {
+        const position = document.positionAt(document.getText().indexOf(`<${name}`) + 1);
+        await waitFor(() => vscode.commands.executeCommand<vscode.Location[]>("vscode.executeReferenceProvider", uri, position),
+          (items) => !!items?.some((item) => item.uri.fsPath === assessmentFile));
+      }
+      const position = document.positionAt(document.getText().indexOf("<review-html-ref") + 1);
+      const custom = await vscode.commands.executeCommand<vscode.Location[]>("vscode.executeReferenceProvider", uri, position);
+      assert.deepEqual(custom.map((location) => location.uri.fsPath), [uri.fsPath]);
+    } finally {
+      await vscode.commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+      for (const directory of [question, assessment, element]) { fs.rmSync(directory, { recursive: true, force: true }); }
+    }
+  });
 });

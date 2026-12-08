@@ -132,16 +132,19 @@ export class FileReferenceProvider
     position: vscode.Position
   ): Promise<vscode.Location[]> {
     const ref = await this.refAt(document, position);
-    if (!ref && analysisPolicy()?.elementsEnabled(document.uri) !== false && document.uri.fsPath.endsWith("question.html")) {
-      const offset = document.offsetAt(position);
-      if ((await scanHtmlAsync(document.getText(), true)).some((tag) => tag.nameStart <= offset && offset <= tag.nameEnd)) { return []; }
-    }
     if (!ref && this.onCourseName(document, position)) {
       return [];
     }
     const target = ref ? ref.target : document.uri.fsPath;
-    const index = target && (await this.references.whenIndexed(document.uri));
-    return index ? index.usesOf(target).map(useLocation) : [];
+    if (!target) { return []; }
+    const index = await this.references.whenIndexed(document.uri);
+    if (!index) { return []; }
+    if (!ref && analysisPolicy()?.elementsEnabled(document.uri) !== false && document.uri.fsPath.endsWith("question.html")) {
+      const offset = document.offsetAt(position);
+      const tag = (await scanHtmlAsync(document.getText(), true)).find((tag) => tag.nameStart <= offset && offset <= tag.nameEnd);
+      if (tag && index.elementDefinition(tag.name)) { return []; }
+    }
+    return index.usesOf(target).map(useLocation);
   }
 
   /**
