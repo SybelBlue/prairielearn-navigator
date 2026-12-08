@@ -135,4 +135,34 @@ suite("Element analysis controls", () => {
       fs.rmSync(directory, { recursive: true, force: true });
     }
   });
+
+  test("explicit tag rename ignores automatic limits and excluded course metadata", async function () {
+    this.timeout(15_000);
+    const directory = path.join(course, "questions/reviewRenameTest");
+    const infoCourse = vscode.Uri.file(path.join(course, "infoCourse.json"));
+    const settings = vscode.workspace.getConfiguration("prairielearn-navigator");
+    await waitFor(() => diagnostics(vscode.Uri.file(path.join(course, "questions/deps/info.json"))), (items) => items.length > 0);
+    const editor = await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(infoCourse));
+    try {
+      const end = editor.document.positionAt(editor.document.getText().lastIndexOf("}"));
+      await editor.edit((edit) => edit.insert(end, `,"tags":[{"name":"reviewRename","color":"red1"}],"comment":"${"x".repeat(2048)}"`));
+      const file = vscode.Uri.file(path.join(directory, "info.json"));
+      write(file.fsPath, JSON.stringify({ tags: ["reviewRename"], comment: "x".repeat(2048) }));
+      await settings.update("analysis.maxFileSizeKB", 1, vscode.ConfigurationTarget.Workspace);
+      await settings.update("excludes", ["infoCourse.json"], vscode.ConfigurationTarget.Workspace);
+      const document = await vscode.workspace.openTextDocument(file);
+      const position = document.positionAt(document.getText().indexOf("reviewRename") + 1);
+      const prepared = await vscode.commands.executeCommand<{ range: vscode.Range }>("vscode.prepareRename", file, position);
+      assert.equal(document.getText(prepared.range), "reviewRename");
+      const edit = await vscode.commands.executeCommand<vscode.WorkspaceEdit>("vscode.executeDocumentRenameProvider", file, position, "reviewRenamed");
+      assert.deepEqual(edit.entries().map(([uri]) => uri.fsPath).sort(), [file.fsPath, infoCourse.fsPath].sort());
+      assert.ok(edit.entries().every(([, edits]) => edits.some((edit) => edit.newText.includes("reviewRenamed"))));
+    } finally {
+      await settings.update("analysis.maxFileSizeKB", undefined, vscode.ConfigurationTarget.Workspace);
+      await settings.update("excludes", undefined, vscode.ConfigurationTarget.Workspace);
+      await vscode.window.showTextDocument(editor.document);
+      await vscode.commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
 });

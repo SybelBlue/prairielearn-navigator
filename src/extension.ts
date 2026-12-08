@@ -240,7 +240,7 @@ export function activate(context: vscode.ExtensionContext) {
     vscode.languages.registerHoverProvider(infoAssessmentPatterns, guard(assessmentSetProvider)),
     vscode.languages.registerDefinitionProvider(infoAssessmentPatterns, guard(assessmentSetProvider)),
     // Rename and find references of a defined tag or assessment set across the course
-    vscode.languages.registerRenameProvider(courseNamePatterns, guard(courseNameProvider)),
+    vscode.languages.registerRenameProvider(courseNamePatterns, courseNameProvider),
     vscode.languages.registerReferenceProvider(courseNamePatterns, guard(courseNameProvider)),
     vscode.languages.registerDefinitionProvider({ pattern: "**/questions/**/question.html" }, guard(elementProvider)),
     vscode.languages.registerDocumentLinkProvider({ pattern: "**/questions/**/question.html" }, guard(elementProvider)),

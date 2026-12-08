@@ -241,7 +241,7 @@ export class CourseNameProvider implements vscode.RenameProvider, vscode.Referen
    * The tag or set name at `position`, with the offsets of its string
    * including quotes, and whether infoCourse.json defines it.
    */
-  private nameAtPosition(document: vscode.TextDocument, position: vscode.Position) {
+  private nameAtPosition(document: vscode.TextDocument, position: vscode.Position, readText = automaticText) {
     const courseRoot = this.courseCache.getCourseIdFor(document.uri);
     if (!courseRoot) {
       return undefined;
@@ -251,7 +251,7 @@ export class CourseNameProvider implements vscode.RenameProvider, vscode.Referen
     if (!found) {
       return undefined;
     }
-    const infoText = found.definition ? text : automaticText(path.join(courseRoot, courseFiles.course));
+    const infoText = found.definition ? text : readText(path.join(courseRoot, courseFiles.course));
     const defined = found.definition ||
       (infoText !== undefined && found.kind.definitions(parseJsonDoc(infoText)).some((d) => d.name === found.name));
     return { courseRoot, ...found, defined };
@@ -259,7 +259,7 @@ export class CourseNameProvider implements vscode.RenameProvider, vscode.Referen
 
   /** The name at `position`. Throws when infoCourse.json doesn't define it. */
   private renameable(document: vscode.TextDocument, position: vscode.Position) {
-    const found = this.nameAtPosition(document, position);
+    const found = this.nameAtPosition(document, position, currentText);
     if (found && !found.defined) {
       throw new Error(`Only ${found.kind.noun}s defined in ${courseFiles.course} can be renamed`);
     }
