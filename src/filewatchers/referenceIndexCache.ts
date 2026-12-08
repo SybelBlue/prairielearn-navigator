@@ -179,6 +179,11 @@ export class ReferenceIndexCache {
   }
 
   private async refresh(uri: vscode.Uri, text: string | undefined) {
+    try { await this.refreshIndex(uri, text); }
+    catch (error) { console.error(`prairielearn -- error refreshing references for ${uri.fsPath}:`, error); }
+  }
+
+  private async refreshIndex(uri: vscode.Uri, text: string | undefined) {
     const courseRoot = this.courseCache.getCourseIdFor(uri);
     if (!courseRoot) {
       return;

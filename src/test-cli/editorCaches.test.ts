@@ -439,6 +439,25 @@ test("a file override preserves existing course indexes and reads only that file
   assert.deepEqual(read.mock.calls.map(([file]) => file), [target]);
 });
 
+test("reference refresh reports async read and update failures and accepts later updates", async () => {
+  const file = write("questions/q/question.html", "<before-el/>");
+  const uri = mock.vscode.Uri.file(file);
+  const { cache } = referenceCache();
+  const index = (await cache.whenIndexed(uri))!;
+  const internals = cache as unknown as { refresh(target: typeof uri, text: string | undefined): Promise<void> };
+  const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+  const readError = new Error("Read failed"), updateError = new Error("Update failed");
+  vi.spyOn(policy, "readText").mockRejectedValueOnce(readError);
+  await assert.doesNotReject(internals.refresh(uri, undefined));
+  vi.spyOn(index, "updateAsync").mockRejectedValueOnce(updateError);
+  await assert.doesNotReject(internals.refresh(uri, undefined));
+  assert.deepEqual(errors.mock.calls, [readError, updateError].map((error) => [`prairielearn -- error refreshing references for ${file}:`, error]));
+  fs.writeFileSync(file, "<after-el/>");
+  await internals.refresh(uri, undefined);
+  assert.equal(index.elementUsageCount("before-el").uses, 0);
+  assert.equal(index.elementUsageCount("after-el").uses, 1);
+});
+
 test("unrelated editor settings do not invalidate analysis or course configuration", () => {
   const config = new ConfigProvider({} as never); disposables.push(config);
   let analysisChanges = 0, configChanges = 0;
