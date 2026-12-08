@@ -15,7 +15,7 @@ const require = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "..");
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "pl-element-perf-"));
 try {
-  const archive = execFileSync("git", ["archive", baseRef, "src", "tsconfig.json"], { cwd: root });
+  const archive = execFileSync("git", ["archive", baseRef, "src", "tsconfig.json"], { cwd: root, maxBuffer: Infinity });
   execFileSync("tar", ["-x", "-C", temporary], { input: archive });
   fs.symlinkSync(path.join(root, "node_modules"), path.join(temporary, "node_modules"), "dir");
   execFileSync(path.join(root, "node_modules/.bin/tsc"), ["-p", temporary, "--outDir", path.join(temporary, "out")]);
