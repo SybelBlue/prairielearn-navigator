@@ -47,7 +47,7 @@ export class AnalysisPolicy implements vscode.Disposable {
       vscode.window.onDidChangeActiveTextEditor((editor) => { if (editor) { this.notify(editor.document.uri); } }),
       vscode.commands.registerCommand("prairielearn-navigator.analyseFileAnyway", async (uri?: vscode.Uri) => {
         uri ??= vscode.window.activeTextEditor?.document.uri;
-        if (!uri) { return; }
+        if (!uri || uri.scheme !== "file") { return; }
         await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri));
         this.overrides.add(uri.toString()); this.skipped.delete(uri.fsPath);
         this.updateStatus(); this.changed.fire({ uri });
@@ -86,7 +86,7 @@ export class AnalysisPolicy implements vscode.Disposable {
   }
 
   allowDocument(doc: vscode.TextDocument, respectExcludes = true): boolean {
-    if (!this.isInput(doc.uri)) { return true; }
+    if (doc.uri.scheme !== "file" || !this.isInput(doc.uri)) { return true; }
     if (respectExcludes && this.excluded(doc.uri)) { return false; }
     if (this.overrides.has(doc.uri.toString())) { return true; }
     const cached = this.documents.get(doc);
@@ -117,6 +117,7 @@ export class AnalysisPolicy implements vscode.Disposable {
 
   /** Small synchronous consumers are bounded by stat before reading contents. */
   readTextSync(uri: vscode.Uri, respectExcludes = true): string | undefined {
+    if (uri.scheme !== "file") { return; }
     if (respectExcludes && this.excluded(uri)) { return; }
     const open = vscode.workspace.textDocuments.find((doc) => doc.uri.toString() === uri.toString() && !doc.isClosed && (doc.isDirty || fs.existsSync(uri.fsPath)));
     if (open) { return this.allowDocument(open, respectExcludes) ? open.getText() : undefined; }
@@ -189,7 +190,7 @@ export class AnalysisPolicy implements vscode.Disposable {
   }
 
   private record(uri: vscode.Uri, violation: AnalysisLimitViolation | undefined) {
-    if (!this.isInput(uri)) { return; }
+    if (uri.scheme !== "file" || !this.isInput(uri)) { return; }
     const wasSkipped = this.skipped.has(uri.fsPath);
     if (violation) { this.skipped.set(uri.fsPath, violation); this.notify(uri); }
     else { this.skipped.delete(uri.fsPath); }

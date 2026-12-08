@@ -126,7 +126,7 @@ export class ReferenceIndexCache {
       }
       // Unsaved editors win over the disk, then replay changes made meanwhile
       for (const doc of vscode.workspace.textDocuments) {
-        if (doc.isDirty && doc.uri.fsPath.startsWith(courseRoot) && index.indexes(doc.uri.fsPath)) {
+        if (doc.uri.scheme === "file" && doc.isDirty && doc.uri.fsPath.startsWith(courseRoot) && index.indexes(doc.uri.fsPath)) {
           const version = doc.version;
           if (!policy || policy.allowDocument(doc, false)) {
             await index.updateAsync(doc.uri.fsPath, doc.getText(), () =>
@@ -155,6 +155,7 @@ export class ReferenceIndexCache {
   }
 
   private scheduleUpdate(document: vscode.TextDocument) {
+    if (document.uri.scheme !== "file") { return; }
     const key = document.uri.toString();
     clearTimeout(this.timers.get(key));
     this.timers.set(

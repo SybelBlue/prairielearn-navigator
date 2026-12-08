@@ -20,7 +20,7 @@ const mock = vi.hoisted(() => {
     get path() { return this.fsPath; }
     static file(file: string) { return new Uri(file); }
     with(change: { path?: string }) { return new Uri(change.path ?? this.fsPath); }
-    toString() { return `file://${this.fsPath}`; }
+    toString() { return `${this.scheme}://${this.fsPath}`; }
     toJSON() { return { scheme: this.scheme, path: this.fsPath }; }
   }
   class Position { constructor(readonly line: number, readonly character: number) {} }
@@ -123,6 +123,44 @@ test("large files outside analysis inputs neither get measured nor make the cour
   const uri = mock.vscode.Uri.file(write("questions/q/question.html", "x\nx"));
   assert.equal(policy.allowDocument({ uri, version: 1, lineCount: 2 } as never), false);
   assert.equal(policy.completeFor(root), false);
+});
+
+test("virtual documents neither measure nor change working-file skip state", async () => {
+  mock.settings.set("analysis.maxFileLines", 1);
+  mock.settings.set("analysis.maxFileSizeKB", 1);
+  const file = write("questions/q/question.html", "x\nx");
+  assert.equal(await policy.readText(file), undefined);
+  for (const scheme of ["git", "untitled"]) {
+    const uri = Object.assign(mock.vscode.Uri.file(file), { scheme });
+    const getText = vi.fn(() => { throw new Error("Virtual document was measured"); });
+    for (const lineCount of [20_000, 1]) {
+      assert.equal(policy.allowDocument({ uri, version: 1, lineCount, getText } as never), true);
+    }
+    assert.equal(policy.readTextSync(uri), undefined);
+    assert.equal(policy.completeFor(root), false);
+    write("questions/q/question.html", "<live-el/>");
+    await policy.readText(file);
+    assert.equal(policy.allowDocument({ uri, version: 1, lineCount: 20_000, getText } as never), true);
+    assert.equal(policy.completeFor(root), true);
+    assert.equal(getText.mock.calls.length, 0);
+    write("questions/q/question.html", "x\nx"); await policy.readText(file);
+  }
+});
+
+test("dirty virtual versions never overlay or refresh the working-file reference index", async () => {
+  vi.useFakeTimers();
+  const file = write("questions/q/question.html", "<live-el/>");
+  const uri = Object.assign(mock.vscode.Uri.file(file), { scheme: "git" });
+  const model = { uri, isDirty: true, version: 1, getText: () => "<historical-el/>" };
+  mock.documents.push(model);
+  const { cache } = referenceCache();
+  const index = (await cache.whenIndexed(mock.vscode.Uri.file(file)))!;
+  assert.equal(index.elementUsageCount("live-el").uses, 1);
+  assert.equal(index.elementUsageCount("historical-el").uses, 0);
+  const read = vi.spyOn(policy, "readText");
+  mock.textChanges.fire({ document: model });
+  await vi.advanceTimersByTimeAsync(100);
+  assert.equal(read.mock.calls.length, 0);
 });
 
 test("excluded assessments and course definitions remain indexed without limit skips", async () => {
