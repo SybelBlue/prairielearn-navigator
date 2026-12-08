@@ -81,7 +81,12 @@ export class QuestionCache {
 
   /** Coalesce a file-system burst into one index rebuild and one notification. */
   private scheduleUpdate() {
-    if (this.activeRebuilds) { this.rebuildGeneration++; this.rebuildPending = true; }
+    if (this.activeRebuilds) {
+      // Single-file edits are replayed before publication. Only a new full
+      // refresh invalidates the active snapshot.
+      if (this.rebuildPending) { this.rebuildGeneration++; }
+      return;
+    }
     clearTimeout(this.updateTimer);
     this.updateTimer = setTimeout(async () => {
       this.updateTimer = undefined;
@@ -89,13 +94,17 @@ export class QuestionCache {
       this.rebuildPending = false;
       const notify = this.notifyPending;
       this.notifyPending = false;
-      const pending = [...this.pendingUris.values()]; this.pendingUris.clear();
       let published = true;
       if (rebuild) { published = await this.rebuildIndex(this.fileWatcher.getUris()); }
-      else { pending.forEach((uri) => this.addToIndex(uri)); }
+      else {
+        const pending = [...this.pendingUris.values()]; this.pendingUris.clear();
+        pending.forEach((uri) => this.addToIndex(uri));
+      }
       if (notify && published) {
         this.onUpdatedEmitter.fire(this.getQuestionIds());
       }
+      if (notify && !published) { this.notifyPending = true; }
+      if (this.rebuildPending || this.pendingUris.size || this.notifyPending) { this.scheduleUpdate(); }
     }, 100);
   }
 
@@ -114,6 +123,8 @@ export class QuestionCache {
         if (performance.now() - started >= 8) { await new Promise<void>((resolve) => setImmediate(resolve)); started = performance.now(); }
       }
       if (generation !== this.rebuildGeneration) { return false; }
+      for (const uri of this.pendingUris.values()) { this.addToIndex(uri, next); }
+      this.pendingUris.clear(); this.notifyPending = false;
       this.index = next;
       return true;
     } finally { this.activeRebuilds--; }

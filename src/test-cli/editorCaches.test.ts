@@ -279,7 +279,33 @@ test("events queued during a question rebuild retain their own notification", as
   release();
   await vi.advanceTimersByTimeAsync(0);
   await vi.advanceTimersByTimeAsync(100);
-  assert.deepEqual(notifications, [["q"], ["new", "q"]]);
+  assert.deepEqual(notifications, [["new", "q"]]);
+});
+
+test("continuous edits are replayed without starving the initial question rebuild", async () => {
+  vi.useFakeTimers();
+  const first = write("questions/q0/info.json", '{"tags":["initial"]}');
+  for (let i = 0; i < 4; i++) { mock.files.push(mock.vscode.Uri.file(write(`questions/q${i}/info.json`, "{}"))); }
+  const cache = await questionCache();
+  const internals = cache as unknown as { addToIndex: (...args: unknown[]) => void; rebuildIndex: (uris: typeof mock.files) => Promise<boolean> };
+  const rebuild = vi.spyOn(internals, "rebuildIndex");
+  const add = internals.addToIndex.bind(cache);
+  let edits = 0, clock = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => clock += 10);
+  vi.spyOn(internals, "addToIndex").mockImplementation((...args) => {
+    add(...args);
+    if (edits < 4) {
+      fs.writeFileSync(first, JSON.stringify({ tags: [`edit${++edits}`] }));
+      mock.textChanges.fire({ document: { uri: mock.vscode.Uri.file(first) } });
+    }
+  });
+  const notifications: string[][] = [];
+  cache.onUpdated((ids) => notifications.push(ids.map((q) => q.localId).sort()));
+  assert.deepEqual(cache.getQuestionIds(), []);
+  await vi.runAllTimersAsync();
+  assert.equal(rebuild.mock.calls.length, 1);
+  assert.deepEqual(notifications, [["q0", "q1", "q2", "q3"]]);
+  assert.deepEqual(cache.getTags(), ["edit4"]);
 });
 
 test("question IDs and tags publish together after a complete rebuild", async () => {
@@ -315,6 +341,7 @@ test("a superseded question rebuild never publishes or announces partial state",
   mock.changes.fire({ affectsConfiguration: () => true });
   vi.advanceTimersByTime(100); // The real rebuild yields after its first file.
   mock.watchers[0].create.fire(mock.vscode.Uri.file(write("questions/new/info.json", "{}")));
+  mock.changes.fire({ affectsConfiguration: () => true }); // A full refresh still supersedes it.
   assert.deepEqual(cache.getQuestionIds().map((q) => q.localId), ["q"]);
   assert.deepEqual(notifications, []);
   await vi.runAllTimersAsync();
