@@ -62,13 +62,14 @@ export class QuestionCache {
       this.updateTimer = undefined;
       const rebuild = this.rebuildPending;
       this.rebuildPending = false;
+      const notify = this.notifyPending;
+      this.notifyPending = false;
       const pending = [...this.pendingUris.values()]; this.pendingUris.clear();
       if (rebuild) { await this.rebuildIndex(this.fileWatcher.getUris()); }
       else { pending.forEach((uri) => this.addToIndex(uri)); }
-      if (this.notifyPending) {
+      if (notify) {
         this.onUpdatedEmitter.fire(this.getQuestionIds());
       }
-      this.notifyPending = false;
     }, 100);
   }
 

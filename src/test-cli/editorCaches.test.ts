@@ -172,3 +172,23 @@ test("editing element metadata never creates question IDs or tags", async () => 
   assert.deepEqual(cache.getQuestionIds().map((q) => q.localId), ["q"]);
   assert.deepEqual(cache.getTags(), ["valid"]);
 });
+
+test("events queued during a question rebuild retain their own notification", async () => {
+  vi.useFakeTimers();
+  mock.files.push(mock.vscode.Uri.file(write("questions/q/info.json", "{}")));
+  const cache = await questionCache();
+  const notifications: string[][] = [];
+  cache.onUpdated((ids) => notifications.push(ids.map((id) => id.localId).sort()));
+  const internals = cache as unknown as { rebuildIndex: (uris: typeof mock.files) => Promise<unknown> };
+  const rebuild = internals.rebuildIndex.bind(cache);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  vi.spyOn(internals, "rebuildIndex").mockImplementationOnce(async (uris) => { await gate; return rebuild(uris); });
+  vi.advanceTimersByTime(100);
+  const added = mock.vscode.Uri.file(write("questions/new/info.json", "{}"));
+  mock.watchers[0].create.fire(added);
+  release();
+  await vi.advanceTimersByTimeAsync(0);
+  await vi.advanceTimersByTimeAsync(100);
+  assert.deepEqual(notifications, [["q"], ["new", "q"]]);
+});
