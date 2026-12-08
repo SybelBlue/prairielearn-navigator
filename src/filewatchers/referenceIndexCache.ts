@@ -5,6 +5,8 @@ import { versionDate } from "../core/plVersion";
 import { indexCourseAsync, ReferenceIndex, Use, UsedNames } from "../core/referenceIndex";
 import { ConfigProvider } from "../providers/config";
 import { CourseCache } from "./courseCache";
+import { analysisPolicy } from "../analysisPolicy";
+import { currentText } from "../providers/fileEdits";
 
 export interface ReferencesChanged {
   courseRoot: string;
@@ -29,6 +31,8 @@ export class ReferenceIndexCache {
   /** Courses being indexed, with the paths that changed meanwhile. */
   private building = new Map<string, { done: Promise<ReferenceIndex>; changed: Set<string> }>();
   private timers = new Map<string, NodeJS.Timeout>();
+  private generations = new Map<string, number>();
+  private sequence = 0;
   private onChangedEmitter = new vscode.EventEmitter<ReferencesChanged>();
   private disposables: vscode.Disposable[] = [];
 
@@ -42,15 +46,24 @@ export class ReferenceIndexCache {
     // Targets can be any file (images, css, ...), so watch everything
     const watcher = vscode.workspace.createFileSystemWatcher("**/*");
     this.disposables.push(
+      ...(analysisPolicy() ? [analysisPolicy()!.onChanged(() => {
+        const roots = [...this.indexes.keys(), ...this.building.keys()];
+        this.indexes.clear(); this.building.clear();
+        for (const root of new Set(roots)) { void this.build(root); }
+      })] : []),
       watcher,
       watcher.onDidCreate((uri) => this.onFileEvent(uri)),
       watcher.onDidChange((uri) => this.onFileEvent(uri)),
-      watcher.onDidDelete((uri) => this.onFileEvent(uri)),
+      watcher.onDidDelete((uri) => { analysisPolicy()?.forgetDeleted(uri.fsPath); this.onFileEvent(uri); }),
       vscode.workspace.onDidChangeTextDocument((e) => this.scheduleUpdate(e.document)),
       vscode.workspace.onDidCloseTextDocument((doc) => this.onFileEvent(doc.uri)),
       configs.onChanged(() => {
         this.indexes.clear();
         this.building.clear();
+      }),
+      courseCache.onUpdated((roots) => {
+        for (const root of this.indexes.keys()) { if (!roots.includes(root)) { this.indexes.delete(root); } }
+        for (const root of this.building.keys()) { if (!roots.includes(root)) { this.building.delete(root); } }
       }),
       { dispose: () => this.timers.forEach((t) => clearTimeout(t)) }
     );
@@ -74,10 +87,15 @@ export class ReferenceIndexCache {
   }
 
   /** The index for the course containing `uri`, waiting for it to be built. */
-  async whenIndexed(uri: vscode.Uri): Promise<ReferenceIndex | undefined> {
+  async whenIndexed(uri: vscode.Uri, full = false): Promise<ReferenceIndex | undefined> {
     const courseRoot = this.courseCache.getCourseIdFor(uri);
     if (!courseRoot) {
       return undefined;
+    }
+    if (full) {
+      return indexCourseAsync(courseRoot, versionDate(this.configs.configFor(courseRoot).plVersion), 32, {
+        readText: async (file) => currentText(file),
+      });
     }
     return this.indexes.get(courseRoot) ?? this.build(courseRoot);
   }
@@ -90,18 +108,29 @@ export class ReferenceIndexCache {
     const changed = new Set<string>();
     const started = Date.now();
     const plDate = versionDate(this.configs.configFor(courseRoot).plVersion);
-    const done = indexCourseAsync(courseRoot, plDate).then((index) => {
+    const policy = analysisPolicy();
+    const done: Promise<ReferenceIndex> = indexCourseAsync(courseRoot, plDate, 32, {
+      elements: policy?.elementsEnabled(vscode.Uri.file(courseRoot)),
+      readText: policy ? (file) => policy.readText(file) : undefined,
+      isCurrent: () => this.building.get(courseRoot)?.done === done,
+    }).then(async (index) => {
       if (this.building.get(courseRoot)?.done !== done) {
         return index; // superseded by a config change
       }
-      this.building.delete(courseRoot);
-      this.indexes.set(courseRoot, index);
       // Unsaved editors win over the disk, then replay changes made meanwhile
       for (const doc of vscode.workspace.textDocuments) {
         if (doc.isDirty && doc.uri.fsPath.startsWith(courseRoot) && index.indexes(doc.uri.fsPath)) {
-          index.update(doc.uri.fsPath, doc.getText());
+          const version = doc.version;
+          if (!policy || policy.allowDocument(doc)) {
+            await index.updateAsync(doc.uri.fsPath, doc.getText(), () =>
+              this.building.get(courseRoot)?.done === done && version === doc.version);
+          }
+          else { index.remove(doc.uri.fsPath); index.skippedFiles.add(doc.uri.fsPath); }
         }
       }
+      if (this.building.get(courseRoot)?.done !== done) { return index; }
+      this.building.delete(courseRoot);
+      this.indexes.set(courseRoot, index);
       changed.forEach((file) => this.refresh(vscode.Uri.file(file), undefined));
       console.info(`prairielearn -- indexed references in ${courseRoot} in ${Date.now() - started}ms`);
       this.onChangedEmitter.fire({ courseRoot, changed: courseRoot, affected: index.files() });
@@ -139,7 +168,7 @@ export class ReferenceIndexCache {
     this.refresh(uri, open?.getText());
   }
 
-  private refresh(uri: vscode.Uri, text: string | undefined) {
+  private async refresh(uri: vscode.Uri, text: string | undefined) {
     const courseRoot = this.courseCache.getCourseIdFor(uri);
     if (!courseRoot) {
       return;
@@ -151,19 +180,35 @@ export class ReferenceIndexCache {
       return;
     }
     const file = uri.fsPath;
+    const policy = analysisPolicy();
+    const revision = policy?.revision;
+    const completeBefore = index.complete;
     const usedQuestions = new Set<string>();
     let namesChanged = false;
+    const removedFiles: string[] = [];
     const definedChanged: (keyof UsedNames)[] = [];
+    if (!fs.existsSync(file)) {
+      for (const removed of [...index.filesUnder(file), ...[...index.skippedFiles].filter((source) => source.startsWith(file + path.sep))]) {
+        questionsUsedIn(index, removed).forEach((qid) => usedQuestions.add(qid));
+        namesChanged ||= !!index.namesIn(removed);
+        index.remove(removed); this.generations.delete(removed); removedFiles.push(removed);
+      }
+    }
     if (index.indexes(file)) {
+      const generation = ++this.sequence;
+      this.generations.set(file, generation);
       const before = questionsUsedIn(index, file);
       const namesBefore = JSON.stringify(index.namesIn(file));
       const definedBefore = definedNames(index);
-      if (text !== undefined) {
-        index.update(file, text);
-      } else if (fs.existsSync(file)) {
-        index.update(file, fs.readFileSync(file, "utf-8"));
-      } else {
+      const content = policy ? await policy.readText(file) : text ?? await fs.promises.readFile(file, "utf8").catch(() => undefined);
+      if (this.indexes.get(courseRoot) !== index || revision !== policy?.revision || generation !== this.generations.get(file)) { return; }
+      if (content !== undefined) {
+        await index.updateAsync(file, content, () => this.indexes.get(courseRoot) === index && generation === this.generations.get(file) && revision === policy?.revision);
+      }
+      else {
         index.remove(file);
+        if (fs.existsSync(file)) { index.skippedFiles.add(file); }
+        else { this.generations.delete(file); }
       }
       const after = questionsUsedIn(index, file);
       before.forEach((q) => after.has(q) || usedQuestions.add(q));
@@ -178,6 +223,9 @@ export class ReferenceIndexCache {
     }
     const affected = [
       ...new Set([
+        ...removedFiles,
+        ...(index.complete !== completeBefore ? index.files() : []),
+        ...(index.indexes(file) ? [file] : []),
         ...index.filesAffectedBy(file),
         ...[...usedQuestions].map((q) => path.join(q, "info.json")),
         ...(namesChanged ? [path.join(courseRoot, "infoCourse.json")] : []),

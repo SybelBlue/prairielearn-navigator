@@ -2,6 +2,12 @@ import * as fs from "node:fs";
 import * as vscode from "vscode";
 import { FileEdit } from "../core/fileEdits";
 import { jsonValueRange, JsonFocus } from "../core/jsonEdits";
+import { analysisPolicy } from "../analysisPolicy";
+
+/** Automatic provider reads obey the editor gate; explicit edits use currentText. */
+export function automaticText(file: string): string | undefined {
+  return analysisPolicy() ? analysisPolicy()!.readTextSync(vscode.Uri.file(file)) : currentText(file);
+}
 
 /** A file's text, from its editor if open, else from disk. */
 export function currentText(file: string): string | undefined {

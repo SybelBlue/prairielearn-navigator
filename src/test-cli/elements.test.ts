@@ -1,0 +1,135 @@
+import * as assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, test } from "vitest";
+import { defaultAnalysisLimits, textLimitViolation } from "../core/analysisLimits";
+import { loadConfig } from "../core/config";
+import { positionLookup } from "../core/diagnostic";
+import { scanHtml } from "../core/html";
+import { createQuestionFileResolver } from "../core/questionFileResolver";
+import { ReferenceIndex } from "../core/referenceIndex";
+import { runRules } from "../core/rules/run";
+import { SchemaStore } from "../core/schemas";
+
+const roots: string[] = [];
+afterEach(() => roots.splice(0).forEach((root) => fs.rmSync(root, { recursive: true, force: true })));
+function fixture() { const root = fs.mkdtempSync(path.join(os.tmpdir(), "pl-elements-")); roots.push(root); return root; }
+function write(root: string, file: string, text: string) { const target = path.join(root, file); fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, text); }
+
+test("limits use UTF-8 sizes, exact boundaries, logical lines, and independent zero switches", () => {
+  assert.equal(textLimitViolation("x".repeat(1024), { maxFileSizeKB: 1, maxFileLines: 0 }), undefined);
+  assert.equal(textLimitViolation("é".repeat(513), { maxFileSizeKB: 1, maxFileLines: 0 })?.kind, "size");
+  for (const newline of ["\n", "\r\n", "\r"]) {
+    assert.equal(textLimitViolation(`a${newline}b`, { maxFileSizeKB: 0, maxFileLines: 2 }), undefined);
+    assert.equal(textLimitViolation(`a${newline}b${newline}`, { maxFileSizeKB: 0, maxFileLines: 2 })?.kind, "lines");
+  }
+  assert.equal(textLimitViolation("x\n".repeat(20_000), { maxFileSizeKB: 0, maxFileLines: 0 }), undefined);
+  assert.equal(textLimitViolation("x\n".repeat(10_000), defaultAnalysisLimits)?.kind, "lines");
+});
+
+test("scanner ignores comments, raw text, quoted fake tags, and distinguishes closing tags", () => {
+  const source = '<!-- <my-el> --><SCRIPT>"<my-el>"</SCRIPT><textarea><my-el></textarea><MY-EL a=\"<my-el>\"/><my-el>\n</my-el>';
+  const tags = scanHtml(source).filter((tag) => tag.name === "my-el");
+  assert.deepEqual(tags.map((tag) => tag.closing), [false, false, true]);
+  assert.deepEqual(tags.map((tag) => source.slice(tag.nameStart, tag.nameEnd)), ["MY-EL", "my-el", "my-el"]);
+  const position = positionLookup("a\r\nb\rc\nd");
+  assert.deepEqual(position(3), { line: 2, column: 1 });
+  assert.deepEqual(position(7), { line: 4, column: 1 });
+});
+
+test("element occurrences survive definition creation/removal without rescanning HTML", () => {
+  const index = new ReferenceIndex("/course", "2026-01-01");
+  const file = "/course/questions/q/question.html";
+  index.update(file, "<my-el></my-el>\n<my-el/>");
+  assert.deepEqual(index.filesUnder("/course/questions/q"), [file]);
+  assert.deepEqual(index.filesUnder("/course/questions/other"), []);
+  assert.equal(index.elementUsesOf("my-el").length, 2);
+  assert.equal(index.elementDefinition("my-el"), undefined);
+  index.update("/course/elements/my-el/info.json", '{"controller":"main.py"}');
+  assert.equal(index.elementDefinition("my-el")?.controller, "/course/elements/my-el/main.py");
+  index.remove("/course/elements/my-el/info.json");
+  assert.equal(index.elementUsesIn(file).length, 2);
+  index.update(file, "<!-- <my-el> -->");
+  assert.equal(index.elementUsesOf("my-el").length, 0);
+  index.remove(file);
+  assert.deepEqual(index.filesUnder("/course/questions/q"), []);
+  const disabled = new ReferenceIndex("/course", "2026-01-01", false);
+  disabled.update(file, '<my-el/><pl-figure file-name="x.png"/>');
+  assert.equal(disabled.elementUsesIn(file).length, 0);
+  assert.equal(disabled.usesIn(file).length, 0);
+});
+
+test("partial indexes suppress conclusions requiring omitted files", async () => {
+  const root = fixture();
+  const index = new ReferenceIndex(root, "2026-01-01");
+  index.skippedFiles.add(path.join(root, "courseInstances/x/assessments/a/infoAssessment.json"));
+  const { config } = loadConfig(root);
+  const diagnostics = await runRules(path.join(root, "questions/q/info.json"), '{"title":"Q"}', {
+    courseRoot: root, config: { ...config, rules: { schema: "off" } }, references: index,
+    schemas: new SchemaStore({ cacheDir: path.join(root, "cache") }),
+  });
+  assert.deepEqual(diagnostics, []);
+});
+
+test("catalog fetches names and aliases once, persists offline, and shadowing obeys the editor switch", async () => {
+  const root = fixture();
+  const sha = "a".repeat(40);
+  let requests = 0;
+  const store = new SchemaStore({ cacheDir: root, fetch: async (url) => {
+    requests++;
+    const body = url.includes("/contents/docs/elements") ? [{ name: "pl-thing.md", type: "file" }]
+      : url.includes("/contents/") ? [{ name: "pl-thing", type: "dir", sha: "b".repeat(40) }]
+      : { additionalNames: ["pl-old-thing"] };
+    return { ok: true, status: 200, text: async () => JSON.stringify(body), json: async () => body };
+  } });
+  const catalog = await store.getElements(sha);
+  assert.equal(catalog?.get("pl_old_thing")?.name, "pl-thing");
+  assert.match(catalog!.get("pl-thing")!.docs, new RegExp(`/blob/${sha}/docs/elements/pl-thing.md$`));
+  assert.equal(await store.getElements(sha), catalog);
+  assert.equal(requests, 3);
+  const offline = new SchemaStore({ cacheDir: root, fetch: async () => { throw new Error("offline"); } });
+  assert.equal((await offline.getElements(sha))?.size, catalog?.size);
+  const { config } = loadConfig(root);
+  const options = { courseRoot: root, config: { ...config, plVersion: sha, rules: { schema: "off" as const } }, schemas: offline };
+  const diagnostics = await runRules(path.join(root, "elements/pl-old-thing/info.json"), "{}", options);
+  assert.equal(diagnostics[0]?.severity, "error");
+  assert.match(diagnostics[0]?.message ?? "", /shadows built-in/);
+  assert.deepEqual(await runRules(path.join(root, "elements/pl-old-thing/info.json"), "{}", { ...options, elements: false }), []);
+});
+
+test("resolver links element bundles, extensions, inherited uses, and targeted invalidation", async () => {
+  const root = fixture();
+  write(root, "infoCourse.json", "{}");
+  for (const qid of ["base", "child", "unrelated"]) {
+    write(root, `questions/${qid}/info.json`, qid === "child" ? '{"template":"base"}' : "{}");
+    write(root, `questions/${qid}/question.html`, qid === "base" ? "<my-el/><pl-figure/>" : "<div/>");
+  }
+  write(root, "elements/my-el/info.json", '{"controller":"main.py","dependencies":{"clientFilesCourseScripts":["shared.js"]}}');
+  write(root, "elements/my-el/main.py", "pass");
+  write(root, "elements/my-el/view.mustache", "hello");
+  write(root, "clientFilesCourse/shared.js", "");
+  write(root, "elementExtensions/pl-figure/a/info.json", "{}");
+  write(root, "elementExtensions/pl-figure/a/extension.py", "pass");
+  const resolver = createQuestionFileResolver({ courseRoot: root, questions: ["base", "child", "unrelated"].map((qid) => ({ qid, directory: `questions/${qid}` })) });
+  const resolutions = await resolver.resolveAll();
+  const child = resolutions.get("child")!;
+  assert.equal(child.complete, true);
+  for (const file of ["elements/my-el/main.py", "elements/my-el/view.mustache", "clientFilesCourse/shared.js", "elementExtensions/pl-figure/a/extension.py"]) {
+    assert.equal(child.files.find((entry) => entry.path === file)?.provenance, "course-level");
+  }
+  assert.deepEqual((await resolver.update(["clientFilesCourse/shared.js"])).affectedQids, ["base", "child"]);
+  write(root, "elementExtensions/pl-figure/b/info.json", "{}");
+  assert.deepEqual((await resolver.update(["elementExtensions/pl-figure/b/info.json"])).affectedQids, ["base", "child"]);
+  fs.rmSync(path.join(root, "elements/my-el"), { recursive: true });
+  const deleted = await resolver.update(["elements/my-el"]);
+  assert.deepEqual(deleted.affectedQids, ["base", "child"]);
+  assert.equal(deleted.resolutions.get("child")?.complete, false);
+  write(root, "elements/my-el/info.json", '{"controller":"main.py"}');
+  write(root, "elements/my-el/main.py", "pass");
+  assert.equal((await resolver.update(["elements/my-el/info.json"])).resolutions.get("child")?.complete, true);
+  // Previously ordinary tags also become dependencies when a definition appears.
+  write(root, "elements/div/info.json", '{"controller":"div.py"}');
+  write(root, "elements/div/div.py", "pass");
+  assert.deepEqual((await resolver.update(["elements/div/info.json"])).affectedQids, ["child", "unrelated"]);
+});

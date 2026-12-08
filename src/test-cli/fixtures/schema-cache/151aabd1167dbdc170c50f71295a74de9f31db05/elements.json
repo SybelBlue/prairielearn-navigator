@@ -1,0 +1,7 @@
+[
+  ["pl-figure", {"name": "pl-figure", "docs": "https://docs.prairielearn.com/elements/pl-figure/"}],
+  ["pl_figure", {"name": "pl-figure", "docs": "https://docs.prairielearn.com/elements/pl-figure/"}],
+  ["pl-number-input", {"name": "pl-number-input", "docs": "https://docs.prairielearn.com/elements/pl-number-input/"}],
+  ["pl-graph", {"name": "pl-graph", "docs": "https://docs.prairielearn.com/elements/pl-graph/"}],
+  ["pl-graphviz-render", {"name": "pl-graph", "docs": "https://docs.prairielearn.com/elements/pl-graph/"}]
+]

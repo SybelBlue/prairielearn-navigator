@@ -49,6 +49,7 @@ Each diagnostic ends with its rule id, e.g. `[schema]`.
 | `client-files-question-exist` | question `info.json` | `clientFilesQuestionStyles`/`Scripts` missing from `clientFilesQuestion/`; deprecated `clientFiles` (warning) |
 | `server-files-course-exist` | question `info.json` | `externalGradingOptions.serverFilesCourse` entries missing from `serverFilesCourse/` |
 | `element-files-exist` | element and element extension `info.json` | `controller` and element/extension dependencies missing from the element's directory |
+| `element-shadows-builtin` | element `info.json` | A course element overrides a built-in name or alias (error by default). |
 | `<element>-file-exist` | `question.html` | Missing source files of `pl-figure`, `pl-file-download`, `pl-code`, `pl-file-editor`, `pl-graph`, `pl-rich-text-editor`, `pl-excalidraw`, `pl-xss-safe`, and `pl-template`, resolved through each element's `directory` attribute as PrairieLearn does. Invalid `directory` values are errors. |
 
 File rules skip what can't be known before PrairieLearn renders the question:
@@ -531,6 +532,21 @@ course-relative file paths, `question-local`, `template-local`, or
 resolved statically. `update()` maintains the dependency graph and returns
 only questions affected by the supplied course-relative paths. The resolver
 does not watch the filesystem; callers decide how and when to batch changes.
+
+Static custom-element tags also include their entire course-local element
+directory and course assets declared in its metadata. Every local extension of a
+used host is included conservatively, including extensions of built-in hosts.
+Changes to these files or declared assets update dependent questions and their
+template descendants. New element and extension definitions are linked to
+previously indexed tags without requiring a full resolution pass. Python and
+Mustache are not executed; external element-library discovery is not supported.
+VS Code's element switch and automatic-analysis size/line limits do not restrict
+this explicit headless API.
+
+`ReferenceIndex` additionally exposes `elementDefinitions()`,
+`elementUsesIn(file)`, `elementUsesOf(name)`, and `elementUsageCount(name)`.
+`ElementUse` records tag-name offsets and 1-based source positions; counts include
+direct opening tags, without counting closing tags or template descendants.
 
 ### Adding and removing
 

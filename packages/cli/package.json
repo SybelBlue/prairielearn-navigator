@@ -38,7 +38,9 @@
     "dist/core/references/specs.d.ts",
     "dist/core/removals.d.ts",
     "dist/core/tags.d.ts",
-    "dist/core/templates.d.ts"
+    "dist/core/templates.d.ts",
+    "dist/core/elements.d.ts",
+    "dist/core/html.d.ts"
   ],
   "engines": {
     "node": ">=22"

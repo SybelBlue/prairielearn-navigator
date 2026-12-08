@@ -8,7 +8,7 @@ import {
 import { courseFiles } from "../core/courseFiles";
 import { parseJsonDoc } from "../core/json";
 import { CourseCache, QuestionCache } from "../filewatchers";
-import { currentText } from "./fileEdits";
+import { automaticText } from "./fileEdits";
 import { generateUuid, reportUuidGenerationError } from "./uuid";
 
 /** Whether the cursor is between the quotes of an empty `uuid` value. */
@@ -186,7 +186,7 @@ export class AssessmentSetCompletionItemProvider
       position.translate(0, -match[1].length),
       position,
     );
-    const infoText = currentText(path.join(courseRoot, courseFiles.course));
+    const infoText = automaticText(path.join(courseRoot, courseFiles.course));
     const defined = infoText === undefined
       ? []
       : courseAssessmentSets(parseJsonDoc(infoText));

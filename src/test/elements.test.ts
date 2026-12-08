@@ -1,0 +1,138 @@
+import * as assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import * as vscode from "vscode";
+
+const fixtures = process.env.PL_NAVIGATOR_VSCODE_TEST_FIXTURES ?? path.resolve(__dirname, "../../src/test-cli/fixtures");
+const course = path.join(fixtures, "broken");
+async function waitFor<T>(read: () => PromiseLike<T> | T, done: (value: T) => boolean): Promise<T> {
+  const until = Date.now() + 5000;
+  do {
+    const value = await read();
+    if (done(value)) { return value; }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  } while (Date.now() < until);
+  throw new Error("Element analysis did not settle");
+}
+function write(file: string, text: string) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); }
+const diagnostics = (uri: vscode.Uri) => vscode.languages.getDiagnostics(uri).filter((d) => d.source === "prairielearn-navigator");
+
+suite("Element analysis controls", () => {
+  suiteSetup(async () => { await vscode.extensions.getExtension("sybelblue.prairielearn-navigator")!.activate(); });
+
+  test("limits stop analysis, warn once, and allow edits until the overridden document closes", async function () {
+    this.timeout(15_000);
+    const directory = path.join(course, "questions/analysisLimitsTest");
+    const file = path.join(directory, "question.html");
+    const uri = vscode.Uri.file(file);
+    const settings = vscode.workspace.getConfiguration("prairielearn-navigator");
+    const window = vscode.window as unknown as { showWarningMessage: (...args: unknown[]) => Promise<unknown> };
+    const real = window.showWarningMessage;
+    const warnings: unknown[][] = [];
+    window.showWarningMessage = async (...args) => { warnings.push(args); return undefined; };
+    try {
+      write(path.join(directory, "info.json"), '{"uuid":"00000000-0000-0000-0000-000000000999","title":"Limit test","type":"v3","topic":"T"}');
+      write(file, '<pl-figure file-name="missing.png"/>\na\nb');
+      await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri));
+      await waitFor(() => diagnostics(uri), (items) => items.some((d) => d.code === "prairielearn-navigator/pl-figure-file-exist"));
+      await settings.update("analysis.maxFileLines", 2, vscode.ConfigurationTarget.Workspace);
+      await waitFor(() => diagnostics(uri), (items) => items.length === 0);
+      assert.deepEqual(await vscode.commands.executeCommand("vscode.executeLinkProvider", uri), []);
+      await waitFor(() => warnings.length, (count) => count > 0);
+      assert.ok(warnings.some((args) => args.includes("Analyse Anyway") && args.includes("Open Settings")));
+      const count = warnings.length;
+      await vscode.commands.executeCommand("vscode.executeLinkProvider", uri);
+      assert.equal(warnings.length, count);
+      await vscode.commands.executeCommand("prairielearn-navigator.analyseFileAnyway", uri);
+      await waitFor(() => diagnostics(uri), (items) => items.some((d) => d.code === "prairielearn-navigator/pl-figure-file-exist"));
+      const edit = new vscode.WorkspaceEdit();
+      edit.insert(uri, new vscode.Position(0, 0), "another line\n");
+      await vscode.workspace.applyEdit(edit);
+      await waitFor(() => diagnostics(uri), (items) => items.some((d) => d.code === "prairielearn-navigator/pl-figure-file-exist"));
+      await vscode.commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+      const reopened = await vscode.workspace.openTextDocument(uri);
+      await vscode.window.showTextDocument(reopened);
+      await waitFor(() => diagnostics(uri), (items) => items.length === 0);
+      assert.deepEqual(await vscode.commands.executeCommand("vscode.executeLinkProvider", uri), []);
+    } finally {
+      window.showWarningMessage = real;
+      await settings.update("analysis.maxFileLines", undefined, vscode.ConfigurationTarget.Workspace);
+      await vscode.commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("custom tags jump to declared controllers, count opening tags, and disable with existing checks", async function () {
+    this.timeout(15_000);
+    const question = path.join(course, "questions/elementSupportTest");
+    const element = path.join(course, "elements/test-navigator-element");
+    const html = vscode.Uri.file(path.join(question, "question.html"));
+    const controller = vscode.Uri.file(path.join(element, "main.py"));
+    const settings = vscode.workspace.getConfiguration("prairielearn-navigator");
+    try {
+      write(path.join(question, "info.json"), '{"uuid":"00000000-0000-0000-0000-000000000998","title":"Element test","type":"v3","topic":"T"}');
+      write(html.fsPath, '<test-navigator-element></test-navigator-element>\n<test-navigator-element/>\n<pl-figure file-name="missing.png"/>');
+      write(path.join(element, "info.json"), '{"controller":"main.py"}');
+      write(controller.fsPath, "pass\n");
+      await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(html));
+      const definitions = await waitFor(
+        () => vscode.commands.executeCommand<vscode.Location[]>("vscode.executeDefinitionProvider", html, new vscode.Position(0, 3)),
+        (items) => !!items?.some((item) => item.uri?.fsPath === controller.fsPath),
+      );
+      assert.ok(definitions);
+      await vscode.workspace.openTextDocument(controller);
+      await waitFor(
+        () => vscode.commands.executeCommand<vscode.CodeLens[]>("vscode.executeCodeLensProvider", controller),
+        (items) => !!items?.some((item) => item.command?.title === "2 uses in 1 question"),
+      );
+      const references = await vscode.commands.executeCommand<vscode.Location[]>("vscode.executeReferenceProvider", html, new vscode.Position(0, 3));
+      assert.equal(references?.filter((item) => item.uri.fsPath === html.fsPath).length, 2);
+      const links = await vscode.commands.executeCommand<vscode.DocumentLink[]>("vscode.executeLinkProvider", html);
+      assert.ok(links?.some((link) => link.target?.toString().includes("docs.prairielearn.com/elements/pl-figure")));
+      fs.unlinkSync(controller.fsPath);
+      const fallback = await vscode.commands.executeCommand<vscode.Location[]>("vscode.executeDefinitionProvider", html, new vscode.Position(0, 3));
+      assert.ok(fallback?.some((item) => item.uri.fsPath === path.join(element, "info.json")));
+      write(path.join(element, "info.json"), JSON.stringify({ controller: "main.py", comment: "x".repeat(2048) }));
+      await settings.update("analysis.maxFileSizeKB", 1, vscode.ConfigurationTarget.Workspace);
+      const limitedMetadata = await vscode.commands.executeCommand<vscode.Location[]>("vscode.executeDefinitionProvider", html, new vscode.Position(0, 3));
+      assert.ok(limitedMetadata?.some((item) => item.uri.fsPath === path.join(element, "info.json")));
+      await settings.update("analysis.maxFileSizeKB", undefined, vscode.ConfigurationTarget.Workspace);
+      await settings.update("elementAnalysis.enabled", false, vscode.ConfigurationTarget.Workspace);
+      await waitFor(() => diagnostics(html), (items) => items.length === 0);
+      assert.deepEqual(await vscode.commands.executeCommand("vscode.executeDefinitionProvider", html, new vscode.Position(0, 3)), []);
+      assert.deepEqual(await vscode.commands.executeCommand("vscode.executeLinkProvider", html), []);
+    } finally {
+      await settings.update("analysis.maxFileSizeKB", undefined, vscode.ConfigurationTarget.Workspace);
+      await settings.update("elementAnalysis.enabled", undefined, vscode.ConfigurationTarget.Workspace);
+      await vscode.commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+      fs.rmSync(question, { recursive: true, force: true }); fs.rmSync(element, { recursive: true, force: true });
+    }
+  });
+
+  test("size limits use live UTF-8 bytes and allow an exact boundary across a surrogate pair", async function () {
+    this.timeout(15_000);
+    const directory = path.join(course, "questions/analysisSizeTest");
+    const uri = vscode.Uri.file(path.join(directory, "question.html"));
+    const settings = vscode.workspace.getConfiguration("prairielearn-navigator");
+    try {
+      const prefix = '<pl-figure file-name="missing.png"/>';
+      const text = prefix + "a".repeat(16_383 - prefix.length) + "😀" + "a".repeat(32_768 - 16_383 - 4);
+      assert.equal(Buffer.byteLength(text), 32_768);
+      write(path.join(directory, "info.json"), '{"uuid":"00000000-0000-0000-0000-000000000997","title":"Size test","type":"v3","topic":"T"}');
+      write(uri.fsPath, text);
+      await settings.update("analysis.maxFileSizeKB", 32, vscode.ConfigurationTarget.Workspace);
+      const document = await vscode.workspace.openTextDocument(uri);
+      await vscode.window.showTextDocument(document);
+      await waitFor(() => diagnostics(uri), (items) => items.some((d) => d.code === "prairielearn-navigator/pl-figure-file-exist"));
+      const edit = new vscode.WorkspaceEdit();
+      edit.insert(uri, document.positionAt(text.length), "x");
+      await vscode.workspace.applyEdit(edit);
+      await waitFor(() => diagnostics(uri), (items) => items.length === 0);
+      assert.deepEqual(await vscode.commands.executeCommand("vscode.executeLinkProvider", uri), []);
+    } finally {
+      await vscode.commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+      await settings.update("analysis.maxFileSizeKB", undefined, vscode.ConfigurationTarget.Workspace);
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+});

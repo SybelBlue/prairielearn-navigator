@@ -127,7 +127,7 @@ export function removeCommand(
         return false;
       }
       const infoCourse = vscode.Uri.file(path.join(courseRoot, courseFiles.course));
-      const index = await references.whenIndexed(infoCourse);
+      const index = await references.whenIndexed(infoCourse, true);
       if (!index) {
         throw new Error(`Could not index the course at ${courseRoot}`);
       }

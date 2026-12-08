@@ -173,7 +173,7 @@ export async function prepareRemoveWorkspaceEdit(
       if (mode === "never") {
         continue;
       }
-      const index = await references.whenIndexed(group.referenceUri);
+      const index = await references.whenIndexed(group.referenceUri, true);
       if (!index) {
         throw new Error(`could not index course ${group.courseRoot}`);
       }

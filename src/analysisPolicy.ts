@@ -1,0 +1,229 @@
+import * as fs from "node:fs";
+import * as vscode from "vscode";
+import { isWithinDir } from "./core/courseFiles";
+import { AnalysisLimits, AnalysisLimitViolation, analysisLimit, defaultAnalysisLimits, textLimitViolation } from "./core/analysisLimits";
+
+let current: AnalysisPolicy | undefined;
+export function analysisPolicy(): AnalysisPolicy | undefined { return current; }
+
+/** Editor-only gate. Explicit CLI/library operations never use this service. */
+export class AnalysisPolicy implements vscode.Disposable {
+  private readonly overrides = new Set<string>();
+  private readonly warned = new Set<string>();
+  private readonly skipped = new Map<string, AnalysisLimitViolation>();
+  private readonly documents = new WeakMap<vscode.TextDocument, { version: number; revision: number; allowed: boolean }>();
+  private readonly changed = new vscode.EventEmitter<void>();
+  readonly onChanged = this.changed.event;
+  revision = 0;
+  private excluded: (uri: vscode.Uri) => boolean = () => false;
+  private readonly status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 10);
+  private readonly disposables: vscode.Disposable[];
+
+  constructor() {
+    current = this;
+    this.status.command = "prairielearn-navigator.reviewSkippedFiles";
+    this.disposables = [
+      vscode.workspace.onDidChangeConfiguration((e) => {
+        if (e.affectsConfiguration("prairielearn-navigator")) {
+          this.revision++; this.skipped.clear(); this.updateStatus(); this.changed.fire();
+        }
+      }),
+      vscode.workspace.onDidCloseTextDocument((doc) => {
+        this.closed(doc.uri);
+      }),
+      vscode.window.tabGroups.onDidChangeTabs(({ closed }) => {
+        for (const tab of closed) {
+          const uris = tab.input instanceof vscode.TabInputText ? [tab.input.uri]
+            : tab.input instanceof vscode.TabInputTextDiff ? [tab.input.original, tab.input.modified] : [];
+          for (const uri of uris) {
+            const remainsOpen = vscode.window.tabGroups.all.some((group) => group.tabs.some((tab) =>
+              (tab.input instanceof vscode.TabInputText && tab.input.uri.toString() === uri.toString()) ||
+              (tab.input instanceof vscode.TabInputTextDiff && [tab.input.original, tab.input.modified].some((input) => input.toString() === uri.toString()))));
+            if (!remainsOpen) { this.closed(uri); }
+          }
+        }
+      }),
+      vscode.window.onDidChangeActiveTextEditor((editor) => { if (editor) { this.notify(editor.document.uri); } }),
+      vscode.commands.registerCommand("prairielearn-navigator.analyseFileAnyway", async (uri?: vscode.Uri) => {
+        uri ??= vscode.window.activeTextEditor?.document.uri;
+        if (!uri) { return; }
+        await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri));
+        this.overrides.add(uri.toString()); this.skipped.delete(uri.fsPath);
+        this.revision++; this.updateStatus(); this.changed.fire();
+      }),
+      vscode.commands.registerCommand("prairielearn-navigator.reviewSkippedFiles", async () => {
+        const file = await vscode.window.showQuickPick([...this.skipped.keys()].map((file) => ({ label: vscode.workspace.asRelativePath(file), file })), { placeHolder: "Files with paused automatic analysis" });
+        if (file) { await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(file.file)); this.notify(vscode.Uri.file(file.file)); }
+      }),
+    ];
+  }
+
+  elementsEnabled(uri: vscode.Uri): boolean {
+    return vscode.workspace.getConfiguration("prairielearn-navigator", uri).get("elementAnalysis.enabled", true);
+  }
+
+  private closed(uri: vscode.Uri) {
+    this.warned.delete(uri.toString());
+    if (this.overrides.delete(uri.toString())) { this.revision++; this.changed.fire(); }
+  }
+
+  setExcludes(predicate: (uri: vscode.Uri) => boolean) { this.excluded = predicate; }
+
+  private limits(uri: vscode.Uri): AnalysisLimits {
+    const settings = vscode.workspace.getConfiguration("prairielearn-navigator", uri);
+    return {
+      maxFileLines: analysisLimit(settings.get("analysis.maxFileLines"), defaultAnalysisLimits.maxFileLines),
+      maxFileSizeKB: analysisLimit(settings.get("analysis.maxFileSizeKB"), defaultAnalysisLimits.maxFileSizeKB),
+    };
+  }
+
+  completeFor(root: string): boolean { return ![...this.skipped.keys()].some((file) => isWithinDir(root, file)); }
+
+  forgetDeleted(directory: string) {
+    for (const file of this.skipped.keys()) { if (isWithinDir(directory, file)) { this.skipped.delete(file); } }
+    this.updateStatus();
+  }
+
+  allowDocument(doc: vscode.TextDocument): boolean {
+    if (this.excluded(doc.uri)) { return false; }
+    if (this.overrides.has(doc.uri.toString())) { return true; }
+    const cached = this.documents.get(doc);
+    if (cached?.version === doc.version && cached.revision === this.revision) { return cached.allowed; }
+    const limits = this.limits(doc.uri);
+    let violation: AnalysisLimitViolation | undefined;
+    if (limits.maxFileLines && doc.lineCount > limits.maxFileLines) {
+      violation = { kind: "lines", actual: doc.lineCount, limit: limits.maxFileLines };
+    } else if (limits.maxFileSizeKB) {
+      // Bounded ranges avoid materializing an arbitrarily large open document.
+      const end = doc.offsetAt(doc.positionAt(Number.MAX_SAFE_INTEGER));
+      let bytes = 0;
+      for (let offset = 0; offset < end;) {
+        let next = Math.min(end, offset + 16_384);
+        let text = doc.getText(new vscode.Range(doc.positionAt(offset), doc.positionAt(next)));
+        // Keep surrogate pairs together across bounded range boundaries.
+        if (next < end && /[\uD800-\uDBFF]/.test(text.at(-1) ?? "")) {
+          text += doc.getText(new vscode.Range(doc.positionAt(next), doc.positionAt(next + 1))); next++;
+        }
+        bytes += Buffer.byteLength(text); offset = next;
+        if (bytes > limits.maxFileSizeKB * 1024) { violation = { kind: "size", actual: bytes, limit: limits.maxFileSizeKB * 1024 }; break; }
+      }
+    }
+    this.documents.set(doc, { version: doc.version, revision: this.revision, allowed: !violation });
+    this.record(doc.uri, violation);
+    return !violation;
+  }
+
+  /** Small synchronous consumers are bounded by stat before reading contents. */
+  readTextSync(uri: vscode.Uri): string | undefined {
+    if (this.excluded(uri)) { return; }
+    const open = vscode.workspace.textDocuments.find((doc) => doc.uri.toString() === uri.toString() && !doc.isClosed && (doc.isDirty || fs.existsSync(uri.fsPath)));
+    if (open) { return this.allowDocument(open) ? open.getText() : undefined; }
+    try {
+      const limits = this.limits(uri);
+      const size = fs.statSync(uri.fsPath).size;
+      if (!this.overrides.has(uri.toString()) && limits.maxFileSizeKB && size > limits.maxFileSizeKB * 1024) {
+        this.record(uri, { kind: "size", actual: size, limit: limits.maxFileSizeKB * 1024 }); return;
+      }
+      // Read at most one chunk past the line limit, even when size limits are disabled.
+      const fd = fs.openSync(uri.fsPath, "r");
+      const chunks: Buffer[] = [];
+      const buffer = Buffer.alloc(16_384);
+      let lines = 1, previousCR = false, bytes = 0;
+      try {
+        for (let n; (n = fs.readSync(fd, buffer, 0, buffer.length, null)) > 0;) {
+          bytes += n;
+          if (!this.overrides.has(uri.toString()) && limits.maxFileSizeKB && bytes > limits.maxFileSizeKB * 1024) {
+            this.record(uri, { kind: "size", actual: bytes, limit: limits.maxFileSizeKB * 1024 }); return;
+          }
+          const chunk = Buffer.from(buffer.subarray(0, n)); chunks.push(chunk);
+          if (!this.overrides.has(uri.toString()) && limits.maxFileLines) {
+            for (const byte of chunk) {
+              if (byte === 13 || (byte === 10 && !previousCR)) { lines++; }
+              previousCR = byte === 13;
+              if (lines > limits.maxFileLines) { this.record(uri, { kind: "lines", actual: lines, limit: limits.maxFileLines }); return; }
+            }
+          }
+        }
+      } finally { fs.closeSync(fd); }
+      this.record(uri, undefined);
+      return Buffer.concat(chunks).toString("utf8");
+    } catch { return; }
+  }
+
+  async readText(file: string): Promise<string | undefined> {
+    const uri = vscode.Uri.file(file);
+    if (this.excluded(uri)) { return; }
+    const open = vscode.workspace.textDocuments.find((doc) => doc.uri.toString() === uri.toString() && !doc.isClosed && (doc.isDirty || fs.existsSync(file)));
+    if (open) { return this.allowDocument(open) ? open.getText() : undefined; }
+    try {
+      const limits = this.limits(uri);
+      const override = this.overrides.has(uri.toString());
+      const size = (await fs.promises.stat(file)).size;
+      if (!override && limits.maxFileSizeKB && size > limits.maxFileSizeKB * 1024) {
+        this.record(uri, { kind: "size", actual: size, limit: limits.maxFileSizeKB * 1024 }); return;
+      }
+      if (!override && limits.maxFileLines) {
+        let lines = 1, previousCR = false, bytes = 0;
+        const chunks: string[] = [];
+        const stream = fs.createReadStream(file, { encoding: "utf8", highWaterMark: 16_384 });
+        for await (const chunk of stream) {
+          const text = String(chunk); chunks.push(text);
+          bytes += Buffer.byteLength(text);
+          if (limits.maxFileSizeKB && bytes > limits.maxFileSizeKB * 1024) {
+            this.record(uri, { kind: "size", actual: bytes, limit: limits.maxFileSizeKB * 1024 }); stream.destroy(); return;
+          }
+          for (const c of text) {
+            if (c === "\r" || (c === "\n" && !previousCR)) { lines++; }
+            previousCR = c === "\r";
+            if (lines > limits.maxFileLines) { this.record(uri, { kind: "lines", actual: lines, limit: limits.maxFileLines }); stream.destroy(); return; }
+          }
+        }
+        this.record(uri, undefined); return chunks.join("");
+      }
+      const text = await fs.promises.readFile(file, "utf8");
+      this.record(uri, override ? undefined : textLimitViolation(text, limits));
+      return override || !this.skipped.has(file) ? text : undefined;
+    } catch { this.record(uri, undefined); return; }
+  }
+
+  private record(uri: vscode.Uri, violation: AnalysisLimitViolation | undefined) {
+    const wasSkipped = this.skipped.has(uri.fsPath);
+    if (violation) { this.skipped.set(uri.fsPath, violation); this.notify(uri); }
+    else { this.skipped.delete(uri.fsPath); }
+    if (wasSkipped !== !!violation) { this.updateStatus(); }
+  }
+
+  private notify(uri: vscode.Uri) {
+    const violation = this.skipped.get(uri.fsPath);
+    if (!violation || vscode.window.activeTextEditor?.document.uri.toString() !== uri.toString() || this.warned.has(uri.toString())) { return; }
+    this.warned.add(uri.toString());
+    const reason = violation.kind === "lines" ? `at least ${violation.actual.toLocaleString()} lines (limit ${violation.limit.toLocaleString()})`
+      : `at least ${(violation.actual / 1024).toLocaleString()} KiB (limit ${(violation.limit / 1024).toLocaleString()} KiB)`;
+    void vscode.window.showWarningMessage(`PrairieLearn Navigator stopped automatic analysis of ${vscode.workspace.asRelativePath(uri)}: ${reason}.`, "Analyse Anyway", "Open Settings").then((choice) => {
+      if (choice === "Analyse Anyway") { return vscode.commands.executeCommand("prairielearn-navigator.analyseFileAnyway", uri); }
+      if (choice === "Open Settings") { return vscode.commands.executeCommand("workbench.action.openSettings", "prairielearn-navigator.analysis"); }
+    });
+  }
+
+  private updateStatus() {
+    this.status.text = `$(warning) PrairieLearn: analysis incomplete (${this.skipped.size})`;
+    this.status.tooltip = "Review files whose automatic analysis is paused";
+    if (this.skipped.size) { this.status.show(); } else { this.status.hide(); }
+  }
+
+  /** Preserve provider events and this binding while gating every document entry point. */
+  guard<T extends object>(provider: T): T {
+    return new Proxy(provider, { get: (target, key) => {
+      const value = Reflect.get(target, key);
+      if (typeof value !== "function" || !String(key).startsWith("provide")) { return typeof value === "function" ? value.bind(target) : value; }
+      return async (document: vscode.TextDocument, ...args: unknown[]) => {
+        if (!this.allowDocument(document)) { return; }
+        const revision = this.revision, version = document.version;
+        const result = await value.call(target, document, ...args);
+        return revision === this.revision && version === document.version && this.allowDocument(document) ? result : undefined;
+      };
+    } });
+  }
+
+  dispose() { if (current === this) { current = undefined; } this.disposables.forEach((d) => d.dispose()); this.status.dispose(); this.changed.dispose(); }
+}

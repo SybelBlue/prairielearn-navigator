@@ -21,6 +21,7 @@ export interface RuleContext {
    * rules report nothing without it.
    */
   references?: ReferenceIndex;
+  canRead?: (file: string) => boolean;
 }
 
 export type RuleImpl = (ctx: RuleContext) => Diagnostic[] | Promise<Diagnostic[]>;

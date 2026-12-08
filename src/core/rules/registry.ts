@@ -10,6 +10,7 @@ import {
   undefinedAssessmentSets,
   undefinedTags,
   unusedTags,
+  elementShadowsBuiltin,
 } from "./impls";
 import { RuleEntry, RuleTable } from "./types";
 
@@ -24,6 +25,7 @@ import { RuleEntry, RuleTable } from "./types";
  *   ["*",            courseFiles.question, oldImpl],
  */
 const otherRules = {
+  "element-shadows-builtin": [["*", courseFiles.element, elementShadowsBuiltin]],
   "json-syntax": Object.values(courseFiles).map((files) => ["*", files, jsonSyntax] as const),
 
   "schema": [

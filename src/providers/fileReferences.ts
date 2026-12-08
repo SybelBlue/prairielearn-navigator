@@ -9,6 +9,9 @@ import { refSpecs } from "../core/references/specs";
 import { courseNameAt } from "../core/courseNames";
 import { CourseCache, ReferenceIndexCache, useLocation } from "../filewatchers";
 import { ConfigProvider } from "./config";
+import { analysisPolicy } from "../analysisPolicy";
+import { isElementSpec } from "../core/elements";
+import { scanHtmlAsync } from "../core/html";
 
 /** Documents that can contain file references (see core/references/specs.ts). */
 export const fileReferenceSelector: vscode.DocumentFilter[] = [
@@ -50,7 +53,7 @@ export class FileReferenceProvider
   }
 
   /** References in `document`, extracted once per document version. */
-  private refsIn(document: vscode.TextDocument): FileRef[] {
+  private async refsIn(document: vscode.TextDocument): Promise<FileRef[]> {
     const cached = this.cache.get(document);
     if (cached?.version === document.version) {
       return cached.refs;
@@ -60,18 +63,24 @@ export class FileReferenceProvider
       return []; // not cached: the course may just not be discovered yet
     }
     const { plVersion } = this.configs.configFor(courseRoot);
+    const version = document.version;
+    const text = document.getText();
+    const tags = document.uri.fsPath.endsWith("question.html") && analysisPolicy()?.elementsEnabled(document.uri) !== false
+      ? await scanHtmlAsync(text, false, () => document.version === version) : undefined;
     const refs = findFileRefs(
-      sourceOf(document.getText()),
+      sourceOf(text, tags),
       courseRelativePath(courseRoot, document.uri.fsPath),
       versionDate(plVersion),
-      { courseRoot, fileDir: path.dirname(document.uri.fsPath) }
+      { courseRoot, fileDir: path.dirname(document.uri.fsPath) },
+      (spec) => analysisPolicy()?.elementsEnabled(document.uri) !== false || !isElementSpec(spec),
     );
-    this.cache.set(document, { version: document.version, refs });
+    if (version !== document.version) { return []; }
+    this.cache.set(document, { version, refs });
     return refs;
   }
 
-  private refAt(document: vscode.TextDocument, position: vscode.Position) {
-    return fileRefAt(this.refsIn(document), document.offsetAt(position));
+  private async refAt(document: vscode.TextDocument, position: vscode.Position) {
+    return fileRefAt(await this.refsIn(document), document.offsetAt(position));
   }
 
   private onCourseName(document: vscode.TextDocument, position: vscode.Position): boolean {
@@ -83,20 +92,20 @@ export class FileReferenceProvider
     return courseNameAt(relPath, document.getText(), document.offsetAt(position)) !== undefined;
   }
 
-  provideDefinition(
+  async provideDefinition(
     document: vscode.TextDocument,
     position: vscode.Position
-  ): vscode.Definition | undefined {
-    const ref = this.refAt(document, position);
+  ): Promise<vscode.Definition | undefined> {
+    const ref = await this.refAt(document, position);
     const target = ref && openTarget(ref);
     return target && fs.existsSync(target)
       ? new vscode.Location(vscode.Uri.file(target), new vscode.Position(0, 0))
       : undefined;
   }
 
-  provideDocumentLinks(document: vscode.TextDocument): vscode.DocumentLink[] {
+  async provideDocumentLinks(document: vscode.TextDocument): Promise<vscode.DocumentLink[]> {
     // Missing targets are left to the diagnostics
-    return this.refsIn(document).flatMap((ref) => {
+    return (await this.refsIn(document)).flatMap((ref) => {
       const target = openTarget(ref);
       if (!target || !fs.existsSync(target)) {
         return [];
@@ -121,7 +130,11 @@ export class FileReferenceProvider
     document: vscode.TextDocument,
     position: vscode.Position
   ): Promise<vscode.Location[]> {
-    const ref = this.refAt(document, position);
+    const ref = await this.refAt(document, position);
+    if (!ref && analysisPolicy()?.elementsEnabled(document.uri) !== false && document.uri.fsPath.endsWith("question.html")) {
+      const offset = document.offsetAt(position);
+      if ((await scanHtmlAsync(document.getText(), true)).some((tag) => tag.nameStart <= offset && offset <= tag.nameEnd)) { return []; }
+    }
     if (!ref && this.onCourseName(document, position)) {
       return [];
     }
@@ -136,6 +149,7 @@ export class FileReferenceProvider
    */
   async provideCodeLenses(document: vscode.TextDocument): Promise<vscode.CodeLens[]> {
     const index = await this.references.whenIndexed(document.uri);
+    if (analysisPolicy()?.elementsEnabled(document.uri) !== false && index?.elementForFile(document.uri.fsPath)) { return []; }
     const uses = (index?.usesOf(document.uri.fsPath) ?? [])
       .filter((use) => use.ref.spec.target !== "question");
     if (uses.length === 0) {
@@ -143,7 +157,7 @@ export class FileReferenceProvider
     }
     return [
       new vscode.CodeLens(new vscode.Range(0, 0, 0, 0), {
-        title: usesTitle(uses),
+        title: usesTitle(uses) + (index?.complete === false ? " (incomplete)" : ""),
         command: "prairielearn-navigator.showOccurrences",
         arguments: [uses.map(useLocation)],
       }),

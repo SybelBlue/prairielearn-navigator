@@ -12,6 +12,10 @@ interface HtmlAttribute {
 }
 
 export interface HtmlElement {
+  name: string;
+  nameStart: number;
+  nameEnd: number;
+  closing: boolean;
   startOffset: number;
   endOffset: number;
   /** Lowercased attribute names. */
@@ -20,20 +24,58 @@ export interface HtmlElement {
 
 const attributePattern = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
 
-/** Replaces HTML comments with spaces, so offsets are unchanged. */
-function blankComments(text: string): string {
-  return text.replace(/<!--[\s\S]*?(?:-->|$)/g, (m) => m.replace(/[^\n]/g, " "));
+class Tag implements HtmlElement {
+  private parsed?: Map<string, HtmlAttribute>;
+  constructor(
+    readonly name: string, readonly closing: boolean,
+    readonly nameStart: number, readonly nameEnd: number,
+    readonly startOffset: number, readonly endOffset: number,
+    private readonly source: string,
+  ) {}
+  get attributes(): Map<string, HtmlAttribute> {
+    return this.parsed ??= parseAttributes(this.source.slice(this.nameEnd, this.endOffset - 1), this.nameEnd);
+  }
 }
 
 /** Opening tags of `tagName` (case-insensitive), in document order. */
 export function findElements(text: string, tagName: string): HtmlElement[] {
-  const source = blankComments(text);
-  const lower = source.toLowerCase();
-  const open = `<${tagName.toLowerCase()}`;
-  const elements: HtmlElement[] = [];
-  // One forward pass, never rescanning: linear even for unclosed tags
-  for (let start = lower.indexOf(open); start !== -1; start = lower.indexOf(open, start + 1)) {
-    const attrsOffset = start + open.length;
+  return scanHtml(text).filter((tag) => !tag.closing && tag.name === tagName.toLowerCase());
+}
+
+/** One forward pass; attributes are parsed only when requested. */
+export function scanHtml(source: string, includeClosing = true): HtmlElement[] {
+  return [...scanTags(source, includeClosing)];
+}
+
+/** Same tokenizer, cooperatively drained by editor/background callers. */
+export async function scanHtmlAsync(source: string, includeClosing = false, isCurrent = () => true): Promise<HtmlElement[]> {
+  const tags: HtmlElement[] = [];
+  let started = performance.now();
+  for (const tag of scanTags(source, includeClosing)) {
+    tags.push(tag);
+    if (tags.length % 128 === 0) {
+      if (!isCurrent()) { return []; }
+      // Leave room in the 16ms budget for committing the prepared graph.
+      if (performance.now() - started >= 4) {
+        await new Promise<void>((resolve) => setImmediate(resolve)); started = performance.now();
+      }
+    }
+  }
+  return tags;
+}
+
+function* scanTags(source: string, includeClosing: boolean): Generator<HtmlElement> {
+  const names = /<!--|<\/?([a-zA-Z][\w:.-]*)/g;
+  for (let match; (match = names.exec(source));) {
+    const start = match.index;
+    // Comments may contain arbitrary tag-looking text.
+    if (match[0] === "<!--") {
+      const end = source.indexOf("-->", start);
+      if (end === -1) { break; }
+      names.lastIndex = end + 3;
+      continue;
+    }
+    const attrsOffset = start + match[0].length;
     if (!/[\s/>]/.test(source[attrsOffset] ?? "")) {
       continue; // e.g. <pl-figure-like
     }
@@ -41,14 +83,18 @@ export function findElements(text: string, tagName: string): HtmlElement[] {
     if (end === -1) {
       break; // unterminated: nothing after it can be a complete tag either
     }
-    elements.push({
-      startOffset: start,
-      endOffset: end + 1,
-      attributes: parseAttributes(source.slice(attrsOffset, end), attrsOffset),
-    });
-    start = end;
+    const closing = source[start + 1] === "/";
+    const name = match[1].toLowerCase();
+    if (!closing || includeClosing) {
+      yield new Tag(name, closing, start + (closing ? 2 : 1), attrsOffset, start, end + 1, source);
+    }
+    names.lastIndex = end + 1;
+    if (!closing && /^(script|style|textarea|title)$/.test(name)) {
+      const close = new RegExp(`</${name}(?=[\\s/>])`, "gi");
+      close.lastIndex = end + 1;
+      names.lastIndex = close.exec(source)?.index ?? source.length;
+    }
   }
-  return elements;
 }
 
 /** Index of the ">" closing a tag whose attributes start at `from`, skipping quoted values. */

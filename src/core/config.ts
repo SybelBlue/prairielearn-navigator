@@ -1,7 +1,8 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import * as z from "zod";
+// Functional entry point keeps the extension within its existing bundle budget.
+import * as z from "zod/mini";
 import { Diagnostic } from "./diagnostic";
 import { matchesGlob } from "./courseFiles";
 import { parseJsonDoc, rangeOf } from "./json";
@@ -16,19 +17,19 @@ type RuleSetting = z.infer<typeof ruleSetting>;
 export const severitySetting = z.enum(["ignored", "info", "warning", "error"]);
 
 const ignoredDiagnosticBase = {
-  file: z.string().min(1),
-  rule: z.string().refine(isRuleId, "unknown rule"),
+  file: z.string().check(z.minLength(1)),
+  rule: z.string().check(z.refine(isRuleId, "unknown rule")),
 };
 const ignoredDiagnosticSetting = z.union([
-  z.object({
+  z.strictObject({
     ...ignoredDiagnosticBase,
-    identifier: z.string().min(1),
-  }).strict(),
-  z.object({
+    identifier: z.string().check(z.minLength(1)),
+  }),
+  z.strictObject({
     ...ignoredDiagnosticBase,
-    message: z.string().min(1),
-    occurrence: z.number().int().positive(),
-  }).strict(),
+    message: z.string().check(z.minLength(1)),
+    occurrence: z.int().check(z.positive()),
+  }),
 ]);
 
 /** Config keys that are shorthand for one rule's setting, with "ignored" for "off". */
@@ -185,7 +186,7 @@ type Field = (key: string, value: unknown, ctx: FieldContext) => void;
  * A config key: `schema` checks its value, `message` is reported on the key
  * when it fails (a custom issue's own message wins), and `set` applies it.
  */
-function field<S extends z.ZodType>(
+function field<S extends z.ZodMiniType>(
   schema: S,
   message: string | undefined,
   set: (value: z.output<S>, ctx: FieldContext) => void
@@ -215,28 +216,22 @@ const severityFields = Object.fromEntries(
 
 const fields = {
   plVersion: field(
-    z.unknown().transform((value, ctx) => {
-      const error = validatePlVersion(value);
-      if (error) {
-        ctx.addIssue({ code: "custom", message: error });
-        return z.NEVER;
-      }
-      return value as PlVersion;
-    }),
+    z.custom<PlVersion>((value) => validatePlVersion(value) === undefined,
+      { error: (issue) => validatePlVersion(issue.input) }),
     undefined,
     (plVersion, { config }) => {
       config.plVersion = plVersion;
     }
   ),
   schemaCacheDir: field(
-    z.string().min(1),
+    z.string().check(z.minLength(1)),
     "schemaCacheDir must be a non-empty string",
     (dir, { config, baseDir }) => {
       config.schemaCacheDir = path.resolve(baseDir, expandHome(dir));
     }
   ),
   excludes: field(
-    z.array(z.string().min(1)),
+    z.array(z.string().check(z.minLength(1))),
     "excludes must be an array of glob patterns",
     (globs, { config, baseDir }) => {
       config.excludes = [
