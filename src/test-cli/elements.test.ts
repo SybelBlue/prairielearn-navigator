@@ -6,7 +6,7 @@ import { afterEach, test } from "vitest";
 import { defaultAnalysisLimits, textLimitViolation } from "../core/analysisLimits";
 import { loadConfig } from "../core/config";
 import { positionLookup } from "../core/diagnostic";
-import { scanHtml, scanHtmlAsync } from "../core/html";
+import { findElements, scanHtml, scanHtmlAsync } from "../core/html";
 import { createQuestionFileResolver } from "../core/questionFileResolver";
 import { ReferenceIndex } from "../core/referenceIndex";
 import { runRules } from "../core/rules/run";
@@ -58,6 +58,32 @@ test("stray unterminated tags do not hide later elements, file checks, or depend
   const start = performance.now();
   assert.equal(scanHtml("<x ".repeat(100_000) + "'\n<my-el/>").at(-1)?.name, "my-el");
   assert.ok(performance.now() - start < 1000);
+});
+
+test("tag-like math and apostrophes do not hide later figures or custom dependencies", async () => {
+  const root = fixture();
+  write(root, "questions/q/info.json", "{}");
+  write(root, "elements/my-el/info.json", '{"controller":"main.py"}');
+  write(root, "elements/my-el/main.py", "pass");
+  const sources = [
+    `<p>If $n <k $ it's empty.</p><pl-figure file-name="a.png"></pl-figure><pl-figure file-name="b.png"></pl-figure><p>That's all.</p>`,
+    '<p>$0 <x \\le 1$ <pl-figure file-name="g.png"></pl-figure></p>',
+  ];
+  for (const source of sources) {
+    const html = source + '<my-el data-note = \'<pl-figure file-name="hidden.png"/>\' other=unquoted"value/>';
+    const expected = source === sources[0] ? ["a.png", "b.png"] : ["g.png"];
+    assert.deepEqual(findElements(html, "pl-figure").map((tag) => tag.attributes.get("file-name")?.value), expected);
+    assert.deepEqual((await scanHtmlAsync(html)).map((tag) => tag.name), scanHtml(html, false).map((tag) => tag.name));
+    const file = path.join(root, "questions/q/question.html");
+    write(root, "questions/q/question.html", html);
+    const index = new ReferenceIndex(root, "2026-01-01"); index.update(file, html);
+    assert.deepEqual(index.usesIn(file).map((use) => use.ref.value), expected);
+    assert.equal(index.elementUsageCount("my-el").uses, 1);
+    const resolver = createQuestionFileResolver({ courseRoot: root, questions: [{ qid: "q", directory: "questions/q" }] });
+    assert.ok((await resolver.resolveAll()).get("q")?.files.some((file) => file.path === "elements/my-el/main.py"));
+    const diagnostics = await runRules(file, html, { courseRoot: root, config: { ...loadConfig(root).config, rules: { schema: "off" } }, schemas: new SchemaStore({ cacheDir: path.join(root, "cache") }) });
+    assert.equal(diagnostics.filter((d) => d.code === "prairielearn-navigator/pl-figure-file-exist").length, expected.length);
+  }
 });
 
 test("element occurrences survive definition creation/removal without rescanning HTML", () => {

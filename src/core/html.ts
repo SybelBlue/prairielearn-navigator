@@ -106,22 +106,34 @@ function* scanTags(source: string, includeClosing: boolean): Generator<HtmlEleme
 }
 
 /**
- * After a failed scan, precompute end positions at quotes and '>' once.
+ * After a failed scan, precompute the attribute-state transitions once.
  * Queries arrive in increasing offset order, so recovery remains linear.
  */
 function tagEndLookup(source: string, from: number): (offset: number) => number {
   const positions: number[] = [];
-  const special = /['">]/g;
+  const special = /[<>'"=\s]|[^\s<>'"=]+/g;
   special.lastIndex = from;
   for (let match; (match = special.exec(source));) { positions.push(match.index); }
   const ends = new Int32Array(positions.length + 1);
-  ends[positions.length] = -1;
+  const values = new Int32Array(positions.length + 1);
+  const unquoted = new Int32Array(positions.length + 1);
+  ends[positions.length] = values[positions.length] = unquoted[positions.length] = -1;
   let single = -1, double = -1;
   for (let i = positions.length - 1; i >= 0; i--) {
     const character = source[positions[i]];
-    if (character === ">") { ends[i] = positions[i]; }
-    else if (character === "'") { ends[i] = single === -1 ? -1 : ends[single + 1]; single = i; }
-    else { ends[i] = double === -1 ? -1 : ends[double + 1]; double = i; }
+    if (character === "<") { ends[i] = values[i] = unquoted[i] = -1; }
+    else if (character === ">") { ends[i] = values[i] = unquoted[i] = positions[i]; }
+    else {
+      const whitespace = /\s/.test(character);
+      ends[i] = character === "=" ? values[i + 1] : ends[i + 1];
+      unquoted[i] = whitespace ? ends[i + 1] : unquoted[i + 1];
+      if (character === "'" || character === '"') {
+        const close = character === "'" ? single : double;
+        values[i] = close === -1 ? -1 : ends[close + 1];
+      } else { values[i] = whitespace ? values[i + 1] : unquoted[i + 1]; }
+    }
+    if (character === "'") { single = i; }
+    else if (character === '"') { double = i; }
   }
   let cursor = 0;
   return (offset) => {
@@ -133,16 +145,26 @@ function tagEndLookup(source: string, from: number): (offset: number) => number 
 /** Index of the ">" closing a tag whose attributes start at `from`, skipping quoted values. */
 function tagEnd(source: string, from: number): number {
   let quote: string | undefined;
+  let value = false, unquoted = false;
   for (let i = from; i < source.length; i++) {
     const c = source[i];
     if (quote) {
       if (c === quote) {
         quote = undefined;
       }
-    } else if (c === '"' || c === "'") {
-      quote = c;
+    } else if (c === "<") {
+      return -1; // A nested opener means the preceding tag-like text was malformed.
     } else if (c === ">") {
       return i;
+    } else if (value) {
+      if (/\s/.test(c)) { continue; }
+      value = false;
+      if (c === '"' || c === "'") { quote = c; }
+      else { unquoted = true; }
+    } else if (unquoted) {
+      if (/\s/.test(c)) { unquoted = false; }
+    } else if (c === "=") {
+      value = true;
     }
   }
   return -1;
