@@ -155,11 +155,10 @@ class Resolver implements QuestionFileResolver {
           if (parts[1]) { this.questionsByElement.get(parts[1])?.forEach((qid) => affected.add(qid)); }
           else { for (const qids of this.questionsByElement.values()) { qids.forEach((qid) => affected.add(qid)); } }
         }
-        // A deleted directory may contain exact dependencies beneath it.
-        if (!path.posix.extname(changed)) {
-          for (const [target, qids] of this.dependents) {
-            if (insideRelative(changed, target)) { qids.forEach((qid) => affected.add(qid)); }
-          }
+        // Deleted paths cannot be statted, and dots do not distinguish files
+        // from directories. Check registered descendants for every path.
+        for (const [target, qids] of this.dependents) {
+          if (insideRelative(changed, target)) { qids.forEach((qid) => affected.add(qid)); }
         }
       }
     }

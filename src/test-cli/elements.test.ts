@@ -176,3 +176,22 @@ for (const name of ["div", "pl-figure"]) {
     assert.ok((await resolver.update([`elements/${name}`])).resolutions.get("q")?.files.some((file) => file.path === `elements/${name}/main.py`));
   });
 }
+
+test("dotted directory deletions invalidate only their descendants", async () => {
+  const root = fixture();
+  for (const [qid, directory] of [["q", "lib.v2"], ["other", "lib.v20"]]) {
+    write(root, `questions/${qid}/info.json`, JSON.stringify({ dependencies: { clientFilesCourseScripts: [`${directory}/x.js`] } }));
+    write(root, `questions/${qid}/question.html`, "");
+    write(root, `clientFilesCourse/${directory}/x.js`, "");
+  }
+  const resolver = createQuestionFileResolver({ courseRoot: root, questions: ["q", "other"].map((qid) => ({ qid, directory: `questions/${qid}` })) });
+  await resolver.resolveAll();
+  fs.rmSync(path.join(root, "clientFilesCourse/lib.v2"), { recursive: true });
+  const removed = await resolver.update(["clientFilesCourse/lib.v2"]);
+  assert.deepEqual(removed.affectedQids, ["q"]);
+  assert.equal(removed.resolutions.get("q")?.complete, false);
+  write(root, "clientFilesCourse/lib.v2/x.js", "");
+  const restored = await resolver.update(["clientFilesCourse/lib.v2"]);
+  assert.deepEqual(restored.affectedQids, ["q"]);
+  assert.equal(restored.resolutions.get("q")?.complete, true);
+});
