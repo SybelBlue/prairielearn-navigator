@@ -347,9 +347,8 @@ function usedNames(relPath: string, value: () => unknown): UsedNames | undefined
 }
 
 /** Files the index reads: every file that can hold references, and infoCourse.json. */
-function indexedFiles(courseRoot: string): string[] {
-  const globs = [...new Set([...refSpecs.map((s) => s.files), courseFiles.course])];
-  return fs.globSync(globs, { cwd: courseRoot }).map((rel) => path.join(courseRoot, rel));
+export function referenceInputGlobs(elements = true): string[] {
+  return [...new Set([...refSpecs.filter((s) => elements || !isElementSpec(s)).map((s) => s.files), courseFiles.course])];
 }
 
 /**
@@ -371,7 +370,8 @@ function covers(use: Use, dir: string, target: string): boolean {
 /** Indexes every reference-holding file in a course from disk. */
 export function indexCourse(courseRoot: string, plDate: IsoDate): ReferenceIndex {
   const index = new ReferenceIndex(courseRoot, plDate);
-  for (const file of indexedFiles(courseRoot)) {
+  for (const rel of fs.globSync(referenceInputGlobs(), { cwd: courseRoot })) {
+    const file = path.join(courseRoot, rel);
     index.update(file, fs.readFileSync(file, "utf-8"));
   }
   return index;
@@ -388,7 +388,7 @@ export async function indexCourseAsync(
   options: { elements?: boolean; readText?: (file: string) => Promise<string | undefined>; isCurrent?: () => boolean } = {},
 ): Promise<ReferenceIndex> {
   const index = new ReferenceIndex(courseRoot, plDate, options.elements);
-  const globs = [...new Set([...refSpecs.filter((s) => options.elements !== false || !isElementSpec(s)).map((s) => s.files), courseFiles.course])];
+  const globs = referenceInputGlobs(options.elements);
   const files: string[] = [];
   for await (const rel of fs.promises.glob(globs, { cwd: courseRoot })) {
     if (options.isCurrent?.() === false) { return index; }

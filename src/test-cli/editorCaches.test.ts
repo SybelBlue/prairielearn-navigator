@@ -552,6 +552,50 @@ test("folder-only move events restore assessment references at their new paths",
   assert.ok(!index.files().includes(oldFile));
 });
 
+test("directory changes do not discover inputs, and creates read only matching inputs in that subtree", async () => {
+  const info = write("infoCourse.json", "{}");
+  write("questions/other/question.html", "<other-el/>");
+  const { cache } = referenceCache();
+  await cache.whenIndexed(mock.vscode.Uri.file(info));
+  const html = write("questions/unit/q/question.html", "<my-el/>");
+  const metadata = write("questions/unit/q/info.json", "{}");
+  write("questions/unit/q/clientFilesQuestion/large.js", "large data");
+  write("node_modules/pkg/questions/q/question.html", "<ignored-el/>");
+  const read = vi.spyOn(policy, "readText"), glob = vi.spyOn(fs.promises, "glob");
+  mock.watchers[0].change.fire(mock.vscode.Uri.file(path.join(root, "questions")));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(glob.mock.calls.length, 0);
+  assert.equal(read.mock.calls.length, 0);
+  const directory = path.join(root, "questions/unit");
+  const settled = new Promise<void>((resolve) => cache.onChanged(({ changed }) => { if (changed === directory) { resolve(); } }));
+  mock.watchers[0].create.fire(mock.vscode.Uri.file(directory));
+  await settled;
+  assert.deepEqual(read.mock.calls.map(([file]) => file).sort(), [html, metadata].sort());
+  assert.ok(Array.isArray(glob.mock.calls[0][0]));
+  assert.ok(!glob.mock.calls[0][0].includes("**/*"));
+});
+
+test("folder creates queued during a build retain discovery after a following change", async () => {
+  const info = write("infoCourse.json", "{}");
+  const { cache } = referenceCache();
+  let release!: () => void, started!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const reading = new Promise<void>((resolve) => { started = resolve; });
+  const original = policy.readText.bind(policy);
+  vi.spyOn(policy, "readText").mockImplementationOnce(async (...args) => { started(); await gate; return original(...args); });
+  const pending = cache.whenIndexed(mock.vscode.Uri.file(info));
+  await reading;
+  const html = write("questions/new/question.html", "<new-el/>");
+  const directory = path.dirname(html);
+  const settled = new Promise<void>((resolve) => cache.onChanged(({ changed }) => { if (changed === directory) { resolve(); } }));
+  mock.watchers[0].create.fire(mock.vscode.Uri.file(directory));
+  mock.watchers[0].change.fire(mock.vscode.Uri.file(directory));
+  release();
+  const index = (await pending)!;
+  await settled;
+  assert.equal(index.elementUsageCount("new-el").uses, 1);
+});
+
 test("folder-only moves retain references from symlinked question inputs", async () => {
   const sharedHtml = write("shared/question.html", '<my-el/><pl-figure file-name="figure.png"/>');
   const sharedInfo = write("shared/info.json", '{"tags":["shared"]}');

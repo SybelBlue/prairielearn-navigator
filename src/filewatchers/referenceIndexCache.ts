@@ -2,7 +2,8 @@ import * as fs from "fs";
 import * as path from "path";
 import * as vscode from "vscode";
 import { versionDate } from "../core/plVersion";
-import { indexCourseAsync, ReferenceIndex, Use, UsedNames } from "../core/referenceIndex";
+import { indexCourseAsync, referenceInputGlobs, ReferenceIndex, Use, UsedNames } from "../core/referenceIndex";
+import { isWithinDir } from "../core/courseFiles";
 import { ConfigProvider } from "../providers/config";
 import { CourseCache } from "./courseCache";
 import { analysisPolicy } from "../analysisPolicy";
@@ -29,7 +30,7 @@ export interface ReferencesChanged {
 export class ReferenceIndexCache {
   private indexes = new Map<string, ReferenceIndex>();
   /** Courses being indexed, with the paths that changed meanwhile. */
-  private building = new Map<string, { done: Promise<ReferenceIndex | undefined>; changed: Set<string> }>();
+  private building = new Map<string, { done: Promise<ReferenceIndex | undefined>; changed: Map<string, boolean> }>();
   private timers = new Map<string, NodeJS.Timeout>();
   private generations = new Map<string, number>();
   private sequence = 0;
@@ -58,7 +59,7 @@ export class ReferenceIndexCache {
         for (const root of new Set(roots)) { void this.build(root); }
       })] : []),
       watcher,
-      watcher.onDidCreate((uri) => this.onFileEvent(uri)),
+      watcher.onDidCreate((uri) => this.onFileEvent(uri, true)),
       watcher.onDidChange((uri) => this.onFileEvent(uri)),
       watcher.onDidDelete((uri) => { analysisPolicy()?.forgetDeleted(uri.fsPath); this.onFileEvent(uri); }),
       vscode.workspace.onDidChangeTextDocument((e) => this.scheduleUpdate(e.document)),
@@ -111,7 +112,7 @@ export class ReferenceIndexCache {
     if (pending) {
       return pending.done;
     }
-    const changed = new Set<string>();
+    const changed = new Map<string, boolean>();
     const started = Date.now();
     const plDate = versionDate(this.configs.configFor(courseRoot).plVersion);
     const policy = analysisPolicy();
@@ -140,7 +141,7 @@ export class ReferenceIndexCache {
       }
       this.building.delete(courseRoot);
       this.indexes.set(courseRoot, index);
-      changed.forEach((file) => this.refresh(vscode.Uri.file(file), undefined));
+      changed.forEach((discover, file) => this.refresh(vscode.Uri.file(file), undefined, discover));
       console.info(`prairielearn -- indexed references in ${courseRoot} in ${Date.now() - started}ms`);
       this.onChangedEmitter.fire({ courseRoot, changed: courseRoot, affected: index.files() });
       return index;
@@ -167,7 +168,7 @@ export class ReferenceIndexCache {
     );
   }
 
-  private onFileEvent(uri: vscode.Uri) {
+  private onFileEvent(uri: vscode.Uri, discover = false) {
     if (uri.scheme !== "file") {
       return;
     }
@@ -175,15 +176,15 @@ export class ReferenceIndexCache {
       (d) => d.uri.toString() === uri.toString() && !d.isClosed && d.isDirty
     );
     // Without unsaved text, refresh reads the disk, and only if needed
-    this.refresh(uri, open?.getText());
+    this.refresh(uri, open?.getText(), discover);
   }
 
-  private async refresh(uri: vscode.Uri, text: string | undefined) {
-    try { await this.refreshIndex(uri, text); }
+  private async refresh(uri: vscode.Uri, text: string | undefined, discover = false) {
+    try { await this.refreshIndex(uri, text, discover); }
     catch (error) { console.error(`prairielearn -- error refreshing references for ${uri.fsPath}:`, error); }
   }
 
-  private async refreshIndex(uri: vscode.Uri, text: string | undefined) {
+  private async refreshIndex(uri: vscode.Uri, text: string | undefined, discover: boolean) {
     const courseRoot = this.courseCache.getCourseIdFor(uri);
     if (!courseRoot) {
       return;
@@ -191,7 +192,8 @@ export class ReferenceIndexCache {
     // Only maintain indexes that something has asked for
     const index = this.indexes.get(courseRoot);
     if (!index) {
-      this.building.get(courseRoot)?.changed.add(uri.fsPath);
+      const changed = this.building.get(courseRoot)?.changed;
+      changed?.set(uri.fsPath, discover || changed.get(uri.fsPath) === true);
       return;
     }
     const file = uri.fsPath;
@@ -203,13 +205,21 @@ export class ReferenceIndexCache {
     const removedFiles: string[] = [];
     const discoveredFiles: string[] = [];
     const definedChanged: (keyof UsedNames)[] = [];
-    if (fs.statSync(file, { throwIfNoEntry: false })?.isDirectory()) {
+    if (discover && fs.statSync(file, { throwIfNoEntry: false })?.isDirectory()) {
       // Folder moves may emit only a directory create event. Discover its
       // inputs without rebuilding or reading unrelated parts of the course.
       let updated = 0;
-      for await (const entry of fs.promises.glob("**/*", { cwd: file, withFileTypes: true })) {
+      for await (const entry of fs.promises.glob(referenceInputGlobs(policy?.elementsEnabled(uri)), {
+        cwd: courseRoot, withFileTypes: true,
+        exclude: (entry) => {
+          const candidate = path.join(entry.parentPath, entry.name);
+          return !isWithinDir(file, candidate) && !isWithinDir(candidate, file);
+        },
+      })) {
         if (this.indexes.get(courseRoot) !== index) { return; }
         const source = path.join(entry.parentPath, entry.name);
+        // Literal glob matches (such as infoCourse.json) bypass exclude.
+        if (!isWithinDir(file, source)) { continue; }
         if (!index.indexes(source)) { continue; }
         if (!entry.isFile() && (!entry.isSymbolicLink() || !(await fs.promises.stat(source).catch(() => undefined))?.isFile())) { continue; }
         await this.refresh(vscode.Uri.file(source), undefined);
