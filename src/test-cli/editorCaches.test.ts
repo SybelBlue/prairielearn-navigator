@@ -126,6 +126,18 @@ test("large files outside analysis inputs neither get measured nor make the cour
   assert.equal(policy.completeFor(root), false);
 });
 
+test("post-read limits use the violation directly when URI paths are normalized", async () => {
+  mock.settings.set("analysis.maxFileLines", 0);
+  mock.settings.set("analysis.maxFileSizeKB", 1);
+  const file = write("questions/Case/info.json", "{}");
+  const normalized = new mock.vscode.Uri(file.replace("/Case/", "/case/"));
+  vi.spyOn(mock.vscode.Uri, "file").mockReturnValueOnce(normalized);
+  // Model a file growing after stat; the caller and recorded URI spellings differ.
+  vi.spyOn(fs.promises, "readFile").mockResolvedValueOnce("x".repeat(2048));
+  assert.equal(await policy.readText(file), undefined);
+  assert.equal(policy.completeFor(root), false);
+});
+
 test("virtual documents neither measure nor change working-file skip state", async () => {
   mock.settings.set("analysis.maxFileLines", 1);
   mock.settings.set("analysis.maxFileSizeKB", 1);

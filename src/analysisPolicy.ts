@@ -184,8 +184,9 @@ export class AnalysisPolicy implements vscode.Disposable {
         this.record(uri, undefined); return chunks.join("");
       }
       const text = await fs.promises.readFile(file, "utf8");
-      this.record(uri, override ? undefined : textLimitViolation(text, limits));
-      return override || !this.skipped.has(file) ? text : undefined;
+      const violation = override ? undefined : textLimitViolation(text, limits);
+      this.record(uri, violation);
+      return violation ? undefined : text;
     } catch { this.record(uri, undefined); return; }
   }
 
