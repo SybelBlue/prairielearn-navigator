@@ -20,6 +20,33 @@ const diagnostics = (uri: vscode.Uri) => vscode.languages.getDiagnostics(uri).fi
 suite("Element analysis controls", () => {
   suiteSetup(async () => { await vscode.extensions.getExtension("sybelblue.prairielearn-navigator")!.activate(); });
 
+  test("Analyse Anyway survives a language-mode change while the tab remains open", async function () {
+    this.timeout(15_000);
+    const question = path.join(course, "questions/reviewLanguageOverride");
+    const element = path.join(course, "elements/review-language-override");
+    const uri = vscode.Uri.file(path.join(question, "question.html"));
+    const controller = path.join(element, "main.py");
+    const settings = vscode.workspace.getConfiguration("prairielearn-navigator");
+    try {
+      write(path.join(question, "info.json"), "{}");
+      write(uri.fsPath, '<review-language-override/>\n<pl-figure file-name="missing.png"/>\ntext');
+      write(path.join(element, "info.json"), '{"controller":"main.py"}'); write(controller, "pass");
+      await settings.update("analysis.maxFileLines", 2, vscode.ConfigurationTarget.Workspace);
+      const document = await vscode.workspace.openTextDocument(uri);
+      await vscode.window.showTextDocument(document);
+      await vscode.commands.executeCommand("prairielearn-navigator.analyseFileAnyway", uri);
+      await waitFor(() => diagnostics(uri), (items) => items.some((d) => d.code === "prairielearn-navigator/pl-figure-file-exist"));
+      await vscode.languages.setTextDocumentLanguage(document, "plaintext");
+      const definitions = await vscode.commands.executeCommand<vscode.Location[]>("vscode.executeDefinitionProvider", uri, new vscode.Position(0, 3));
+      assert.ok(definitions.some((location) => location.uri.fsPath === controller));
+      await waitFor(() => diagnostics(uri), (items) => items.some((d) => d.code === "prairielearn-navigator/pl-figure-file-exist"));
+    } finally {
+      await vscode.commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+      await settings.update("analysis.maxFileLines", undefined, vscode.ConfigurationTarget.Workspace);
+      for (const directory of [question, element]) { fs.rmSync(directory, { recursive: true, force: true }); }
+    }
+  });
+
   test("limits stop analysis, warn once, and allow edits until the overridden document closes", async function () {
     this.timeout(15_000);
     const directory = path.join(course, "questions/analysisLimitsTest");

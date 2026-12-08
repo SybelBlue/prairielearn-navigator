@@ -29,9 +29,6 @@ export class AnalysisPolicy implements vscode.Disposable {
           this.revision++; this.skipped.clear(); this.updateStatus(); this.changed.fire({ configuration: e });
         }
       }),
-      vscode.workspace.onDidCloseTextDocument((doc) => {
-        this.closed(doc.uri);
-      }),
       vscode.window.tabGroups.onDidChangeTabs(({ closed }) => {
         for (const tab of closed) {
           const uris = tab.input instanceof vscode.TabInputText ? [tab.input.uri]

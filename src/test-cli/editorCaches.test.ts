@@ -33,6 +33,7 @@ const mock = vi.hoisted(() => {
   const documents: unknown[] = [];
   const files: Uri[] = [];
   const commands = new Map<string, (...args: never[]) => unknown>();
+  const groups: { tabs: { input: unknown }[] }[] = [];
   const watchers: { create: Emitter<Uri>; change: Emitter<Uri>; remove: Emitter<Uri> }[] = [];
   const vscode = {
     EventEmitter: Emitter, Uri, Position, Range,
@@ -51,7 +52,7 @@ const mock = vi.hoisted(() => {
     },
     window: {
       createStatusBarItem: () => ({ text: "", tooltip: "", command: "", show() {}, hide() {}, dispose() {} }),
-      tabGroups: { all: [], onDidChangeTabs: tabs.event },
+      tabGroups: { all: groups, onDidChangeTabs: tabs.event },
       onDidChangeActiveTextEditor: new Emitter<unknown>().event,
       showWarningMessage: async () => undefined,
       showTextDocument: async () => ({}),
@@ -60,7 +61,7 @@ const mock = vi.hoisted(() => {
       commands.set(name, command); return { dispose: () => commands.delete(name) };
     } },
   };
-  return { vscode, settings, documents, files, changes, textChanges, closes, tabs, commands, watchers, Emitter };
+  return { vscode, settings, documents, files, changes, textChanges, closes, tabs, commands, groups, watchers, Emitter };
 });
 vi.mock("vscode", () => mock.vscode);
 
@@ -102,7 +103,7 @@ async function questionCache() {
 
 beforeEach(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), "pl-editor-cache-"));
-  mock.settings.clear(); mock.documents.length = 0; mock.files.length = 0; mock.watchers.length = 0;
+  mock.settings.clear(); mock.documents.length = 0; mock.files.length = 0; mock.watchers.length = 0; mock.groups.length = 0;
   policy = new AnalysisPolicy((uri) => isCheckable(courseRelativePath(root, uri.fsPath))); disposables.push(policy);
 });
 afterEach(() => { vi.restoreAllMocks(); disposables.splice(0).reverse().forEach((d) => d.dispose()); vi.useRealTimers(); fs.rmSync(root, { recursive: true, force: true }); });
@@ -136,6 +137,26 @@ test("post-read limits use the violation directly when URI paths are normalized"
   vi.spyOn(fs.promises, "readFile").mockResolvedValueOnce("x".repeat(2048));
   assert.equal(await policy.readText(file), undefined);
   assert.equal(policy.completeFor(root), false);
+});
+
+test("Analyse Anyway survives model disposal and lasts until the last text or diff tab closes", async () => {
+  mock.settings.set("analysis.maxFileLines", 1);
+  const uri = mock.vscode.Uri.file(write("questions/q/question.html", "x\nx"));
+  const document = { uri, version: 1, lineCount: 2 };
+  assert.equal(policy.allowDocument(document as never), false);
+  const textTab = { input: Object.assign(new mock.vscode.TabInputText(), { uri }) };
+  const diffTab = { input: Object.assign(new mock.vscode.TabInputTextDiff(), { original: Object.assign(mock.vscode.Uri.file(uri.fsPath), { scheme: "git" }), modified: uri }) };
+  mock.groups.push({ tabs: [textTab, diffTab] });
+  await mock.commands.get("prairielearn-navigator.analyseFileAnyway")!(uri as never);
+  let changes = 0; policy.onChanged(() => changes++);
+  mock.closes.fire(document);
+  assert.equal(policy.allowDocument(document as never), true);
+  mock.groups[0].tabs = [diffTab]; mock.tabs.fire({ closed: [textTab] });
+  assert.equal(policy.allowDocument(document as never), true);
+  assert.equal(changes, 0);
+  mock.groups[0].tabs = []; mock.tabs.fire({ closed: [diffTab] });
+  assert.equal(policy.allowDocument(document as never), false);
+  assert.equal(changes, 1);
 });
 
 test("virtual documents neither measure nor change working-file skip state", async () => {
