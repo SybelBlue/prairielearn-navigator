@@ -131,19 +131,19 @@ export class QuestionCache {
     }
     if (!fs.existsSync(uri.fsPath)) { return; }
     const quid = this.courseCache.getQuestionIdFor(uri);
-    index.indexedUris.set(uri.fsPath, quid);
-    let rawData: string;
+    let rawData: string | undefined;
     try {
-      const text = analysisPolicy() ? analysisPolicy()!.readTextSync(uri, false) : fs.readFileSync(uri.fsPath, "utf-8");
-      if (text === undefined) { index.questionIds.push(quid); return; }
-      rawData = text;
+      rawData = analysisPolicy() ? analysisPolicy()!.readTextSync(uri, false) : fs.readFileSync(uri.fsPath, "utf-8");
+      if (rawData === undefined && !fs.existsSync(uri.fsPath)) { return; }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
         return; // deleted while a coalesced rebuild was in progress
       }
       throw error;
     }
+    index.indexedUris.set(uri.fsPath, quid);
     index.questionIds.push(quid);
+    if (rawData === undefined) { return; }
     if (!QuestionCache.regexSafeIds.has(quid.localId)) {
       QuestionCache.regexSafeIds.set(quid.localId, makeRegexSafe(quid.localId));
     }

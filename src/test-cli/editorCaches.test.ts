@@ -237,6 +237,31 @@ test("editing element metadata never creates question IDs or tags", async () => 
   assert.deepEqual(cache.getTags(), ["valid"]);
 });
 
+test("question metadata deleted during a read is removed while limited files retain their IDs", async () => {
+  vi.useFakeTimers();
+  const file = write("questions/q/info.json", '{"tags":["saved"]}');
+  const uri = mock.vscode.Uri.file(file); mock.files.push(uri);
+  const cache = await questionCache();
+  await vi.advanceTimersByTimeAsync(100);
+  assert.deepEqual(cache.getQuestionIds().map((q) => q.localId), ["q"]);
+  assert.deepEqual(cache.getTags(), ["saved"]);
+  const read = policy.readTextSync.bind(policy);
+  vi.spyOn(policy, "readTextSync").mockImplementationOnce((...args) => { fs.unlinkSync(file); return read(...args); });
+  mock.textChanges.fire({ document: { uri } });
+  await vi.advanceTimersByTimeAsync(100);
+  assert.deepEqual(cache.getQuestionIds(), []);
+  assert.deepEqual(cache.getTags(), []);
+  const internals = cache as unknown as { index: { indexedUris: Map<string, unknown> } };
+  assert.equal(internals.index.indexedUris.size, 0);
+  mock.settings.set("analysis.maxFileSizeKB", 1);
+  write("questions/q/info.json", JSON.stringify({ tags: ["limited"], comment: "x".repeat(2048) }));
+  mock.textChanges.fire({ document: { uri } });
+  await vi.advanceTimersByTimeAsync(100);
+  assert.deepEqual(cache.getQuestionIds().map((q) => q.localId), ["q"]);
+  assert.deepEqual(cache.getTags(), []);
+  assert.equal(internals.index.indexedUris.size, 1);
+});
+
 test("events queued during a question rebuild retain their own notification", async () => {
   vi.useFakeTimers();
   mock.files.push(mock.vscode.Uri.file(write("questions/q/info.json", "{}")));
