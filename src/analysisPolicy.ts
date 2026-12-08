@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as vscode from "vscode";
 import { isWithinDir } from "./core/courseFiles";
-import { AnalysisLimits, AnalysisLimitViolation, analysisLimit, defaultAnalysisLimits, textLimitViolation } from "./core/analysisLimits";
+import { AnalysisLimits, AnalysisLimitViolation, analysisLimit, defaultAnalysisLimits, LineCounter, textLimitViolation } from "./core/analysisLimits";
 
 let current: AnalysisPolicy | undefined;
 export function analysisPolicy(): AnalysisPolicy | undefined { return current; }
@@ -136,7 +136,8 @@ export class AnalysisPolicy implements vscode.Disposable {
       const fd = fs.openSync(uri.fsPath, "r");
       const chunks: Buffer[] = [];
       const buffer = Buffer.alloc(16_384);
-      let lines = 1, previousCR = false, bytes = 0;
+      const lines = new LineCounter(limits.maxFileLines);
+      let bytes = 0;
       try {
         for (let n; (n = fs.readSync(fd, buffer, 0, buffer.length, null)) > 0;) {
           bytes += n;
@@ -145,11 +146,8 @@ export class AnalysisPolicy implements vscode.Disposable {
           }
           const chunk = Buffer.from(buffer.subarray(0, n)); chunks.push(chunk);
           if (!this.overrides.has(uri.toString()) && limits.maxFileLines) {
-            for (const byte of chunk) {
-              if (byte === 13 || (byte === 10 && !previousCR)) { lines++; }
-              previousCR = byte === 13;
-              if (lines > limits.maxFileLines) { this.record(uri, { kind: "lines", actual: lines, limit: limits.maxFileLines }); return; }
-            }
+            const violation = lines.add(chunk.toString("utf8"));
+            if (violation) { this.record(uri, violation); return; }
           }
         }
       } finally { fs.closeSync(fd); }
@@ -170,21 +168,14 @@ export class AnalysisPolicy implements vscode.Disposable {
       if (!override && limits.maxFileSizeKB && size > limits.maxFileSizeKB * 1024) {
         this.record(uri, { kind: "size", actual: size, limit: limits.maxFileSizeKB * 1024 }); return;
       }
-      if (!override && limits.maxFileLines) {
-        let lines = 1, previousCR = false, bytes = 0;
+      if (!override && limits.maxFileLines && !limits.maxFileSizeKB) {
+        const lines = new LineCounter(limits.maxFileLines);
         const chunks: string[] = [];
         const stream = fs.createReadStream(file, { encoding: "utf8", highWaterMark: 16_384 });
         for await (const chunk of stream) {
           const text = String(chunk); chunks.push(text);
-          bytes += Buffer.byteLength(text);
-          if (limits.maxFileSizeKB && bytes > limits.maxFileSizeKB * 1024) {
-            this.record(uri, { kind: "size", actual: bytes, limit: limits.maxFileSizeKB * 1024 }); stream.destroy(); return;
-          }
-          for (const c of text) {
-            if (c === "\r" || (c === "\n" && !previousCR)) { lines++; }
-            previousCR = c === "\r";
-            if (lines > limits.maxFileLines) { this.record(uri, { kind: "lines", actual: lines, limit: limits.maxFileLines }); stream.destroy(); return; }
-          }
+          const violation = lines.add(text);
+          if (violation) { this.record(uri, violation); stream.destroy(); return; }
         }
         this.record(uri, undefined); return chunks.join("");
       }

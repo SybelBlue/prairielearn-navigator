@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, test, vi } from "vitest";
-import { defaultAnalysisLimits, textLimitViolation } from "../core/analysisLimits";
+import { defaultAnalysisLimits, LineCounter, textLimitViolation } from "../core/analysisLimits";
 import { loadConfig } from "../core/config";
 import { positionLookup } from "../core/diagnostic";
 import { findElements, scanHtml, scanHtmlAsync } from "../core/html";
@@ -26,6 +26,17 @@ test("limits use UTF-8 sizes, exact boundaries, logical lines, and independent z
   }
   assert.equal(textLimitViolation("x\n".repeat(20_000), { maxFileSizeKB: 0, maxFileLines: 0 }), undefined);
   assert.equal(textLimitViolation("x\n".repeat(10_000), defaultAnalysisLimits)?.kind, "lines");
+});
+
+test("line counting preserves mixed newline boundaries across every chunk split", () => {
+  const text = "a\r\nb\rc\nd";
+  for (let split = 0; split <= text.length; split++) {
+    const allowed = new LineCounter(4), limited = new LineCounter(3);
+    const parts = [text.slice(0, split), "", text.slice(split)];
+    assert.ok(parts.every((part) => allowed.add(part) === undefined));
+    const violation = parts.map((part) => limited.add(part)).find(Boolean);
+    assert.deepEqual(violation, { kind: "lines", actual: 4, limit: 3 });
+  }
 });
 
 test("scanner ignores comments, raw text, quoted fake tags, and distinguishes closing tags", () => {

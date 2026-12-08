@@ -142,6 +142,18 @@ test("post-read limits use the violation directly when URI paths are normalized"
   assert.equal(policy.completeFor(root), false);
 });
 
+test("line-only disk reads preserve CRLF split across the bounded read chunks", async () => {
+  const text = "x".repeat(16_383) + "\r\ny";
+  const uri = mock.vscode.Uri.file(write("questions/q/question.html", text));
+  mock.settings.set("analysis.maxFileSizeKB", 0);
+  mock.settings.set("analysis.maxFileLines", 2);
+  assert.equal(await policy.readText(uri.fsPath), text);
+  assert.equal(policy.readTextSync(uri), text);
+  mock.settings.set("analysis.maxFileLines", 1);
+  assert.equal(await policy.readText(uri.fsPath), undefined);
+  assert.equal(policy.readTextSync(uri), undefined);
+});
+
 test("Analyse Anyway survives model disposal and lasts until the last text or diff tab closes", async () => {
   mock.settings.set("analysis.maxFileLines", 1);
   const uri = mock.vscode.Uri.file(write("questions/q/question.html", "x\nx"));
