@@ -183,9 +183,10 @@ make package     # build a .vsix
 make check ARGS="path/to/course"   # run the CLI against a course
 ```
 
-`npm run test:perf` compares cold reference indexing, retained heap, and warm
-edits against `HEAD` using an isolated 10,000-question fixture. Set
-`PL_NAVIGATOR_PERF_BASE_REF` to compare another Git revision. It enforces 20%
+`PL_NAVIGATOR_PERF_BASE_REF=<pre-change-revision> npm run test:perf` compares
+cold reference indexing, retained heap, and warm edits against the specified
+Git revision using an isolated 10,000-question fixture. The baseline is required;
+choose the commit before the feature or regression being measured. It enforces 20%
 additional cold-index time, 64 MiB additional heap, and a 16 ms warm-edit p95.
 
 To try every feature, run the **Run Extension (Demo Course)** launch

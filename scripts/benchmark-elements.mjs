@@ -7,11 +7,15 @@ import { performance } from "node:perf_hooks";
 
 // Compare the feature against the pre-change implementation, in an isolated
 // checkout. No tracked files are written. Requires `npm run compile-tests`.
+const baseRef = process.env.PL_NAVIGATOR_PERF_BASE_REF?.trim();
+if (!baseRef) {
+  throw new Error("Set PL_NAVIGATOR_PERF_BASE_REF to the pre-change Git revision before running test:perf.");
+}
 const require = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "..");
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "pl-element-perf-"));
 try {
-  const archive = execFileSync("git", ["archive", process.env.PL_NAVIGATOR_PERF_BASE_REF ?? "HEAD", "src", "tsconfig.json"], { cwd: root });
+  const archive = execFileSync("git", ["archive", baseRef, "src", "tsconfig.json"], { cwd: root });
   execFileSync("tar", ["-x", "-C", temporary], { input: archive });
   fs.symlinkSync(path.join(root, "node_modules"), path.join(temporary, "node_modules"), "dir");
   execFileSync(path.join(root, "node_modules/.bin/tsc"), ["-p", temporary, "--outDir", path.join(temporary, "out")]);
@@ -72,6 +76,7 @@ try {
   await after.index.updateAsync(path.join(course, "questions/q0/question.html"), dense);
   maximumGap = Math.max(maximumGap, performance.now() - last); active = false;
   const result = {
+    baselineRef: baseRef,
     questions: qids.length, occurrences: 300_000,
     baselineColdMs: median("baselineColdMs"), currentColdMs: median("currentColdMs"),
     coldOverheadPercent: median("coldOverheadPercent"),
