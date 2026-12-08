@@ -31,6 +31,7 @@ const mock = vi.hoisted(() => {
   const tabs = new Emitter<{ closed: unknown[] }>();
   const settings = new Map<string, unknown>();
   const documents: unknown[] = [];
+  const files: Uri[] = [];
   const commands = new Map<string, (...args: never[]) => unknown>();
   const watchers: { create: Emitter<Uri>; change: Emitter<Uri>; remove: Emitter<Uri> }[] = [];
   const vscode = {
@@ -40,7 +41,7 @@ const mock = vi.hoisted(() => {
       textDocuments: documents,
       getConfiguration: () => ({ get: (name: string, fallback?: unknown) => settings.get(name) ?? fallback }),
       onDidChangeConfiguration: changes.event, onDidChangeTextDocument: textChanges.event, onDidCloseTextDocument: closes.event,
-      findFiles: async () => [],
+      findFiles: async () => [...files],
       createFileSystemWatcher: () => {
         const watcher = { create: new Emitter<Uri>(), change: new Emitter<Uri>(), remove: new Emitter<Uri>() }; watchers.push(watcher);
         return { onDidCreate: watcher.create.event, onDidChange: watcher.change.event, onDidDelete: watcher.remove.event, dispose() {} };
@@ -57,7 +58,7 @@ const mock = vi.hoisted(() => {
       commands.set(name, command); return { dispose: () => commands.delete(name) };
     } },
   };
-  return { vscode, settings, documents, changes, textChanges, closes, watchers, Emitter };
+  return { vscode, settings, documents, files, changes, textChanges, closes, watchers, Emitter };
 });
 vi.mock("vscode", () => mock.vscode);
 
@@ -66,6 +67,7 @@ import { loadConfig } from "../core/config";
 import { ReferenceIndexCache } from "../filewatchers/referenceIndexCache";
 import { CourseCache } from "../filewatchers/courseCache";
 import { ConfigProvider } from "../providers/config";
+import { QuestionCache } from "../filewatchers/questionCache";
 
 let root: string;
 let policy: AnalysisPolicy;
@@ -80,12 +82,22 @@ function referenceCache() {
   return { cache, configChanges };
 }
 
+async function questionCache() {
+  const courses = new mock.Emitter<string[]>();
+  const cache = new QuestionCache({ getCourseIdFor: () => root, onUpdated: courses.event,
+    getQuestionIdFor: (uri: { fsPath: string }) => ({ courseId: root, localId: path.relative(path.join(root, "questions"), path.dirname(uri.fsPath)) }),
+  } as unknown as CourseCache);
+  disposables.push(cache);
+  await (cache as unknown as { fileWatcher: { refreshPromise: Promise<void> } }).fileWatcher.refreshPromise;
+  return cache;
+}
+
 beforeEach(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), "pl-editor-cache-"));
-  mock.settings.clear(); mock.documents.length = 0; mock.watchers.length = 0;
+  mock.settings.clear(); mock.documents.length = 0; mock.files.length = 0; mock.watchers.length = 0;
   policy = new AnalysisPolicy(); disposables.push(policy);
 });
-afterEach(() => { vi.restoreAllMocks(); disposables.splice(0).reverse().forEach((d) => d.dispose()); fs.rmSync(root, { recursive: true, force: true }); });
+afterEach(() => { vi.restoreAllMocks(); disposables.splice(0).reverse().forEach((d) => d.dispose()); vi.useRealTimers(); fs.rmSync(root, { recursive: true, force: true }); });
 
 test("excluded assessments and course definitions remain indexed without limit skips", async () => {
   write("infoCourse.json", '{"tags":[{"name":"defined"}]}');
@@ -146,3 +158,17 @@ for (const change of ["config", "policy"]) {
     assert.equal(await cache.whenIndexed(mock.vscode.Uri.file(info)), index);
   });
 }
+
+test("editing element metadata never creates question IDs or tags", async () => {
+  vi.useFakeTimers();
+  const question = write("questions/q/info.json", '{"tags":["valid"]}');
+  const element = write("elements/my-el/info.json", '{"tags":["wrong"]}');
+  const extension = write("elementExtensions/pl-figure/ext/info.json", '{"tags":["wrong"]}');
+  mock.files.push(mock.vscode.Uri.file(question));
+  const cache = await questionCache();
+  await vi.advanceTimersByTimeAsync(100);
+  for (const file of [element, extension]) { mock.textChanges.fire({ document: { uri: mock.vscode.Uri.file(file) } }); }
+  await vi.advanceTimersByTimeAsync(100);
+  assert.deepEqual(cache.getQuestionIds().map((q) => q.localId), ["q"]);
+  assert.deepEqual(cache.getTags(), ["valid"]);
+});

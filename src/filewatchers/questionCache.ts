@@ -7,6 +7,7 @@ import { questionFilePathsFromId } from "../core/questionPaths";
 import { CourseCache } from "./courseCache";
 import { FileWatcher } from "./filewatcher";
 import { analysisPolicy } from "../analysisPolicy";
+import { courseFiles, courseRelativePath, matchesGlob } from "../core/courseFiles";
 
 const reTargets = /[\{\}\[\]\|\*\+\\\.\^]/g;
 function makeRegexSafe(s: string) {
@@ -42,7 +43,7 @@ export class QuestionCache {
         this.scheduleUpdate();
       }),
       vscode.workspace.onDidChangeTextDocument(({ document }) => {
-        if (path.basename(document.uri.fsPath) === "info.json" && this.courseCache.getCourseIdFor(document.uri)) {
+        if (this.isQuestionInfo(document.uri)) {
           this.pendingUris.set(document.uri.fsPath, document.uri); this.notifyPending = true; this.scheduleUpdate();
         }
       }),
@@ -88,7 +89,7 @@ export class QuestionCache {
   }
 
   private addToIndex(uri: vscode.Uri) {
-    if (path.basename(uri.fsPath) !== "info.json") {
+    if (!this.isQuestionInfo(uri)) {
       return;
     }
     const previous = this.indexedUris.get(uri.fsPath);
@@ -122,6 +123,11 @@ export class QuestionCache {
       s.add(quid);
       this.tagMap.set(t, s);
     }
+  }
+
+  private isQuestionInfo(uri: vscode.Uri): boolean {
+    const root = this.courseCache.getCourseIdFor(uri);
+    return !!root && matchesGlob(courseRelativePath(root, uri.fsPath), courseFiles.question);
   }
 
   public getQuestionIds(): QuestionId[] {
