@@ -201,7 +201,22 @@ export class ReferenceIndexCache {
     const usedQuestions = new Set<string>();
     let namesChanged = false;
     const removedFiles: string[] = [];
+    const discoveredFiles: string[] = [];
     const definedChanged: (keyof UsedNames)[] = [];
+    if (fs.statSync(file, { throwIfNoEntry: false })?.isDirectory()) {
+      // Folder moves may emit only a directory create event. Discover its
+      // inputs without rebuilding or reading unrelated parts of the course.
+      let updated = 0;
+      for await (const entry of fs.promises.glob("**/*", { cwd: file, withFileTypes: true })) {
+        if (this.indexes.get(courseRoot) !== index) { return; }
+        if (!entry.isFile()) { continue; }
+        const source = path.join(entry.parentPath, entry.name);
+        if (!index.indexes(source)) { continue; }
+        await this.refresh(vscode.Uri.file(source), undefined);
+        discoveredFiles.push(source);
+        if (++updated % 32 === 0) { await new Promise<void>((resolve) => setImmediate(resolve)); }
+      }
+    }
     if (!fs.existsSync(file)) {
       for (const removed of [...index.filesUnder(file), ...[...index.skippedFiles].filter((source) => source.startsWith(file + path.sep))]) {
         questionsUsedIn(index, removed).forEach((qid) => usedQuestions.add(qid));
@@ -239,6 +254,7 @@ export class ReferenceIndexCache {
     const affected = [
       ...new Set([
         ...removedFiles,
+        ...discoveredFiles,
         ...(index.complete !== completeBefore ? index.files() : []),
         ...(index.indexes(file) ? [file] : []),
         ...index.filesAffectedBy(file),

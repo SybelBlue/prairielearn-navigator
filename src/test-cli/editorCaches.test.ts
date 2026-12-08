@@ -501,6 +501,39 @@ test("reference refresh reports async read and update failures and accepts later
   assert.equal(index.elementUsageCount("after-el").uses, 1);
 });
 
+test("folder-only move events restore assessment references at their new paths", async () => {
+  const info = write("questions/q/info.json", "{}");
+  const oldFile = write("courseInstances/Fall/assessments/hw1/infoAssessment.json", '{"zones":[{"questions":[{"id":"q"}]}]}');
+  const oldDirectory = path.dirname(oldFile), newDirectory = path.join(path.dirname(oldDirectory), "hw2");
+  const { cache } = referenceCache();
+  const index = (await cache.whenIndexed(mock.vscode.Uri.file(info)))!;
+  assert.equal(index.usesOf(path.dirname(info)).length, 1);
+  fs.renameSync(oldDirectory, newDirectory);
+  const settled = new Promise<void>((resolve) => cache.onChanged(({ changed }) => { if (changed === newDirectory) { resolve(); } }));
+  mock.watchers[0].remove.fire(mock.vscode.Uri.file(oldDirectory));
+  mock.watchers[0].create.fire(mock.vscode.Uri.file(newDirectory));
+  await settled;
+  assert.equal(await cache.whenIndexed(mock.vscode.Uri.file(info)), index);
+  assert.deepEqual(index.usesOf(path.dirname(info)).map((use) => use.file), [path.join(newDirectory, "infoAssessment.json")]);
+  assert.ok(!index.files().includes(oldFile));
+});
+
+test("a folder-only creation indexes nested question HTML and element metadata", async () => {
+  const info = write("infoCourse.json", "{}");
+  const { cache } = referenceCache();
+  const index = (await cache.whenIndexed(mock.vscode.Uri.file(info)))!;
+  const html = write("questions/unit/q/question.html", "<my-el/>");
+  write("questions/unit/q/info.json", "{}");
+  write("elements/my-el/info.json", '{"controller":"main.py"}');
+  for (const directory of [path.join(root, "questions/unit"), path.join(root, "elements")]) {
+    const settled = new Promise<void>((resolve) => cache.onChanged(({ changed }) => { if (changed === directory) { resolve(); } }));
+    mock.watchers[0].create.fire(mock.vscode.Uri.file(directory));
+    await settled;
+  }
+  assert.deepEqual(index.elementUsesOf("my-el").map((use) => use.file), [html]);
+  assert.equal(index.elementDefinition("my-el")?.controller, path.join(root, "elements/my-el/main.py"));
+});
+
 test("unrelated editor settings do not invalidate analysis or course configuration", () => {
   const config = new ConfigProvider({} as never); disposables.push(config);
   let analysisChanges = 0, configChanges = 0;
