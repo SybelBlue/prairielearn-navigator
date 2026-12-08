@@ -234,4 +234,32 @@ suite("Element analysis controls", () => {
       fs.rmSync(target, { recursive: true, force: true }); fs.rmSync(assessment, { recursive: true, force: true });
     }
   });
+
+  test("selecting an empty UUID in an excluded file triggers suggestions", async function () {
+    this.timeout(15_000);
+    const directory = path.join(course, "questions/reviewUuidSelection");
+    const settings = vscode.workspace.getConfiguration("prairielearn-navigator");
+    const commands = vscode.commands as unknown as { executeCommand: (name: string, ...args: unknown[]) => PromiseLike<unknown> };
+    const execute = commands.executeCommand;
+    let suggestions = 0;
+    commands.executeCommand = (name, ...args) => {
+      if (name === "editor.action.triggerSuggest") { suggestions++; return Promise.resolve(); }
+      return execute(name, ...args);
+    };
+    try {
+      write(path.join(directory, "info.json"), '{"uuid":""}');
+      await settings.update("excludes", ["questions/reviewUuidSelection/**"], vscode.ConfigurationTarget.Workspace);
+      const document = await vscode.workspace.openTextDocument(path.join(directory, "info.json"));
+      const editor = await vscode.window.showTextDocument(document);
+      const position = document.positionAt(document.getText().indexOf('""') + 1);
+      editor.selection = new vscode.Selection(position, position);
+      await waitFor(() => suggestions, (count) => count > 0);
+      assert.deepEqual(diagnostics(document.uri), []);
+    } finally {
+      commands.executeCommand = execute;
+      await vscode.commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+      await settings.update("excludes", undefined, vscode.ConfigurationTarget.Workspace);
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
 });

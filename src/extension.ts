@@ -278,10 +278,10 @@ export function activate(context: vscode.ExtensionContext) {
       const selection = event.selections[0];
       if (
         event.textEditor === vscode.window.activeTextEditor &&
-        policy.allowDocument(event.textEditor.document) &&
         selection?.isEmpty &&
         vscode.languages.match(infoFilePatterns, event.textEditor.document) >
           0 &&
+        policy.allowDocument(event.textEditor.document, false) &&
         isEmptyUuidValue(event.textEditor.document, selection.active)
       ) {
         void vscode.commands.executeCommand("editor.action.triggerSuggest");
