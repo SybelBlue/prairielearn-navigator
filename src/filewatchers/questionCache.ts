@@ -14,18 +14,24 @@ function makeRegexSafe(s: string) {
   return s.replaceAll(reTargets, "\\$&");
 }
 
+interface QuestionIndex {
+  questionIds: QuestionId[];
+  tagMap: Map<string, Set<QuestionId>>;
+  indexedUris: Map<string, QuestionId>;
+}
+function emptyIndex(): QuestionIndex { return { questionIds: [], tagMap: new Map(), indexedUris: new Map() }; }
+
 export class QuestionCache {
   private static regexSafeIds: Map<string, string> = new Map();
-  private questionIds: QuestionId[] = [];
+  private index = emptyIndex();
   private fileWatcher: FileWatcher;
-  private tagMap: Map<string, Set<QuestionId>> = new Map();
   private onUpdatedEmitter = new vscode.EventEmitter<QuestionId[]>();
   private updateTimer: NodeJS.Timeout | undefined;
   private rebuildPending = false;
   private notifyPending = false;
   private pendingUris = new Map<string, vscode.Uri>();
-  private indexedUris = new Map<string, QuestionId>();
   private rebuildGeneration = 0;
+  private activeRebuilds = 0;
   private disposables: vscode.Disposable[] = [];
 
   public readonly onUpdated = this.onUpdatedEmitter.event;
@@ -57,6 +63,7 @@ export class QuestionCache {
 
   /** Coalesce a file-system burst into one index rebuild and one notification. */
   private scheduleUpdate() {
+    if (this.activeRebuilds) { this.rebuildGeneration++; this.rebuildPending = true; }
     clearTimeout(this.updateTimer);
     this.updateTimer = setTimeout(async () => {
       this.updateTimer = undefined;
@@ -65,47 +72,52 @@ export class QuestionCache {
       const notify = this.notifyPending;
       this.notifyPending = false;
       const pending = [...this.pendingUris.values()]; this.pendingUris.clear();
-      if (rebuild) { await this.rebuildIndex(this.fileWatcher.getUris()); }
+      let published = true;
+      if (rebuild) { published = await this.rebuildIndex(this.fileWatcher.getUris()); }
       else { pending.forEach((uri) => this.addToIndex(uri)); }
-      if (notify) {
+      if (notify && published) {
         this.onUpdatedEmitter.fire(this.getQuestionIds());
       }
     }, 100);
   }
 
-  private async rebuildIndex(uris: vscode.Uri[]) {
+  private async rebuildIndex(uris: vscode.Uri[]): Promise<boolean> {
     const generation = ++this.rebuildGeneration;
-    this.questionIds = [];
-    this.indexedUris.clear();
-    this.tagMap.clear();
+    const next = emptyIndex();
+    this.activeRebuilds++;
     if (uris.length * 2 < QuestionCache.regexSafeIds.size) {
       QuestionCache.regexSafeIds.clear();
     }
-    let started = performance.now();
-    for (const uri of uris) {
-      if (generation !== this.rebuildGeneration) { return; }
-      this.addToIndex(uri);
-      if (performance.now() - started >= 8) { await new Promise<void>((resolve) => setImmediate(resolve)); started = performance.now(); }
-    }
+    try {
+      let started = performance.now();
+      for (const uri of uris) {
+        if (generation !== this.rebuildGeneration) { return false; }
+        this.addToIndex(uri, next);
+        if (performance.now() - started >= 8) { await new Promise<void>((resolve) => setImmediate(resolve)); started = performance.now(); }
+      }
+      if (generation !== this.rebuildGeneration) { return false; }
+      this.index = next;
+      return true;
+    } finally { this.activeRebuilds--; }
   }
 
-  private addToIndex(uri: vscode.Uri) {
+  private addToIndex(uri: vscode.Uri, index = this.index) {
     if (!this.isQuestionInfo(uri)) {
       return;
     }
-    const previous = this.indexedUris.get(uri.fsPath);
+    const previous = index.indexedUris.get(uri.fsPath);
     if (previous) {
-      this.questionIds = this.questionIds.filter((id) => id !== previous);
-      this.tagMap.forEach((ids, tag) => { ids.delete(previous); if (!ids.size) { this.tagMap.delete(tag); } });
-      this.indexedUris.delete(uri.fsPath);
+      index.questionIds = index.questionIds.filter((id) => id !== previous);
+      index.tagMap.forEach((ids, tag) => { ids.delete(previous); if (!ids.size) { index.tagMap.delete(tag); } });
+      index.indexedUris.delete(uri.fsPath);
     }
     if (!fs.existsSync(uri.fsPath)) { return; }
     const quid = this.courseCache.getQuestionIdFor(uri);
-    this.indexedUris.set(uri.fsPath, quid);
+    index.indexedUris.set(uri.fsPath, quid);
     let rawData: string;
     try {
       const text = analysisPolicy() ? analysisPolicy()!.readTextSync(uri, false) : fs.readFileSync(uri.fsPath, "utf-8");
-      if (text === undefined) { this.questionIds.push(quid); return; }
+      if (text === undefined) { index.questionIds.push(quid); return; }
       rawData = text;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
@@ -113,16 +125,16 @@ export class QuestionCache {
       }
       throw error;
     }
-    this.questionIds.push(quid);
+    index.questionIds.push(quid);
     if (!QuestionCache.regexSafeIds.has(quid.localId)) {
       QuestionCache.regexSafeIds.set(quid.localId, makeRegexSafe(quid.localId));
     }
     const info = parseJsonc(rawData) as { tags?: unknown } | undefined;
     const tags = Array.isArray(info?.tags) ? info.tags : [];
     for (const t of tags) {
-      const s = this.tagMap.get(t) ?? new Set();
+      const s = index.tagMap.get(t) ?? new Set();
       s.add(quid);
-      this.tagMap.set(t, s);
+      index.tagMap.set(t, s);
     }
   }
 
@@ -132,15 +144,15 @@ export class QuestionCache {
   }
 
   public getQuestionIds(): QuestionId[] {
-    return [...this.questionIds];
+    return [...this.index.questionIds];
   }
 
   public getTags(): string[] {
-    return [...this.tagMap.keys()];
+    return [...this.index.tagMap.keys()];
   }
 
   getCourseRegexSafeQuestionIds(courseId: string): string[] {
-    return this.questionIds
+    return this.index.questionIds
       .filter((id) => id.courseId === courseId)
       .map(
         (id) =>
@@ -150,7 +162,7 @@ export class QuestionCache {
   }
 
   getAllRegexSafeQuestionIds(): string[] {
-    return this.questionIds.map(
+    return this.index.questionIds.map(
       (id) =>
         QuestionCache.regexSafeIds.get(id.localId) || makeRegexSafe(id.localId)
     );

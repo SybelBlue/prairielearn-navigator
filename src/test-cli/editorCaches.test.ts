@@ -192,3 +192,42 @@ test("events queued during a question rebuild retain their own notification", as
   await vi.advanceTimersByTimeAsync(100);
   assert.deepEqual(notifications, [["q"], ["new", "q"]]);
 });
+
+test("question IDs and tags publish together after a complete rebuild", async () => {
+  vi.useFakeTimers();
+  const first = mock.vscode.Uri.file(write("questions/q/info.json", '{"tags":["before"]}'));
+  mock.files.push(first);
+  const cache = await questionCache();
+  await vi.advanceTimersByTimeAsync(100);
+  const second = mock.vscode.Uri.file(write("questions/new/info.json", "{}"));
+  write("questions/q/info.json", '{"tags":["after"]}');
+  const internals = cache as unknown as { addToIndex: (...args: unknown[]) => void; rebuildIndex: (uris: typeof mock.files) => Promise<boolean> };
+  const add = internals.addToIndex.bind(cache);
+  vi.spyOn(internals, "addToIndex").mockImplementation((...args) => {
+    add(...args);
+    assert.deepEqual(cache.getQuestionIds().map((q) => q.localId), ["q"]);
+    assert.deepEqual(cache.getTags(), ["before"]);
+    assert.deepEqual(cache.getCourseRegexSafeQuestionIds(root), ["q"]);
+  });
+  assert.equal(await internals.rebuildIndex([first, second]), true);
+  assert.deepEqual(cache.getQuestionIds().map((q) => q.localId).sort(), ["new", "q"]);
+  assert.deepEqual(cache.getTags(), ["after"]);
+});
+
+test("a superseded question rebuild never publishes or announces partial state", async () => {
+  vi.useFakeTimers();
+  mock.files.push(mock.vscode.Uri.file(write("questions/q/info.json", "{}")));
+  const cache = await questionCache();
+  await vi.advanceTimersByTimeAsync(100);
+  const notifications: string[][] = [];
+  cache.onUpdated((ids) => notifications.push(ids.map((q) => q.localId).sort()));
+  let clock = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => clock += 10);
+  mock.changes.fire({ affectsConfiguration: () => true });
+  vi.advanceTimersByTime(100); // The real rebuild yields after its first file.
+  mock.watchers[0].create.fire(mock.vscode.Uri.file(write("questions/new/info.json", "{}")));
+  assert.deepEqual(cache.getQuestionIds().map((q) => q.localId), ["q"]);
+  assert.deepEqual(notifications, []);
+  await vi.runAllTimersAsync();
+  assert.deepEqual(notifications, [["new", "q"]]);
+});
