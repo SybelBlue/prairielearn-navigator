@@ -69,7 +69,6 @@ class Resolver implements QuestionFileResolver {
   private reads = new Map<string, Promise<string | undefined>>();
   private listings = new Map<string, Promise<fs.Dirent[]>>();
   private bundles = new Map<string, Promise<InternalResolution>>();
-  private knownElements = new Set<string>();
   private questionsByElement = new Map<string, Set<string>>();
   private dependents = new Map<string, Set<string>>();
 
@@ -372,8 +371,8 @@ class Resolver implements QuestionFileResolver {
     const host = `elementExtensions/${name}`;
     const roots: string[] = [];
     const metadata = await this.read(this.absolute(`${custom}/info.json`));
-    if (metadata !== undefined || this.knownElements.has(name) || fs.existsSync(this.absolute(custom))) {
-      this.knownElements.add(name); roots.push(custom);
+    if (metadata !== undefined || fs.existsSync(this.absolute(custom))) {
+      roots.push(custom);
     }
     // Watch the host directory even when it has no extensions yet.
     dependencies.push({ kind: "directory", path: host });

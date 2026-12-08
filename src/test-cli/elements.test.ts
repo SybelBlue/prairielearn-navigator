@@ -146,7 +146,8 @@ test("resolver links element bundles, extensions, inherited uses, and targeted i
   fs.rmSync(path.join(root, "elements/my-el"), { recursive: true });
   const deleted = await resolver.update(["elements/my-el"]);
   assert.deepEqual(deleted.affectedQids, ["base", "child"]);
-  assert.equal(deleted.resolutions.get("child")?.complete, false);
+  assert.equal(deleted.resolutions.get("child")?.complete, true);
+  assert.ok(!deleted.resolutions.get("child")?.files.some((file) => file.path.startsWith("elements/my-el/")));
   write(root, "elements/my-el/info.json", '{"controller":"main.py"}');
   write(root, "elements/my-el/main.py", "pass");
   assert.equal((await resolver.update(["elements/my-el/info.json"])).resolutions.get("child")?.complete, true);
@@ -155,3 +156,23 @@ test("resolver links element bundles, extensions, inherited uses, and targeted i
   write(root, "elements/div/div.py", "pass");
   assert.deepEqual((await resolver.update(["elements/div/info.json"])).affectedQids, ["child", "unrelated"]);
 });
+
+for (const name of ["div", "pl-figure"]) {
+  test(`deleting a local ${name} definition restores static HTML/built-in resolution`, async () => {
+    const root = fixture();
+    write(root, "questions/q/info.json", "{}");
+    write(root, "questions/q/question.html", `<${name}/>`);
+    write(root, `elements/${name}/info.json`, '{"controller":"main.py"}');
+    write(root, `elements/${name}/main.py`, "pass");
+    const resolver = createQuestionFileResolver({ courseRoot: root, questions: [{ qid: "q", directory: "questions/q" }] });
+    assert.ok((await resolver.resolveAll()).get("q")?.files.some((file) => file.path === `elements/${name}/main.py`));
+    fs.rmSync(path.join(root, "elements", name), { recursive: true });
+    const removed = (await resolver.update([`elements/${name}`])).resolutions.get("q")!;
+    assert.equal(removed.complete, true);
+    assert.deepEqual(removed.diagnostics, []);
+    assert.ok(!removed.files.some((file) => file.path.startsWith(`elements/${name}/`)));
+    write(root, `elements/${name}/info.json`, '{"controller":"main.py"}');
+    write(root, `elements/${name}/main.py`, "pass");
+    assert.ok((await resolver.update([`elements/${name}`])).resolutions.get("q")?.files.some((file) => file.path === `elements/${name}/main.py`));
+  });
+}
