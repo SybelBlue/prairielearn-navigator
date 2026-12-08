@@ -146,6 +146,63 @@ test("catalog fetches names and aliases once, persists offline, and shadowing ob
   assert.deepEqual(await runRules(path.join(root, "elements/pl-old-thing/info.json"), "{}", { ...options, elements: false }), []);
 });
 
+test("optional docs failures retain the catalog and retry without persisting degraded URLs", async () => {
+  const root = fixture(), version = "a".repeat(40);
+  let docsRequests = 0;
+  const store = new SchemaStore({ cacheDir: root, fetch: async (url) => {
+    const failed = url.includes("/contents/docs/elements") && ++docsRequests === 1;
+    const body = url.includes("/contents/docs/elements") ? [{ name: "pl-thing.md", type: "file" }]
+      : url.includes("/contents/") ? [{ name: "pl-thing", type: "dir", sha: "b".repeat(40) }]
+      : { additionalNames: ["pl-old"] };
+    return { ok: !failed, status: failed ? 429 : 200, text: async () => JSON.stringify(body), json: async () => body };
+  } });
+  const fallback = await store.getElements(version);
+  assert.equal(fallback?.get("pl_old")?.name, "pl-thing");
+  assert.match(fallback!.get("pl-thing")!.docs, /docs\/elements\/index.md$/);
+  assert.equal(fs.existsSync(path.join(root, version, "elements.json")), false);
+  const restored = await store.getElements(version);
+  assert.match(restored!.get("pl-thing")!.docs, /docs\/elements\/pl-thing.md$/);
+  assert.equal(docsRequests, 2);
+  assert.equal(await store.getElements(version), restored);
+});
+
+test("a transient element failure preserves other entries and retries the failed metadata", async () => {
+  const root = fixture(), version = "a".repeat(40);
+  let failingRequests = 0, goodRequests = 0;
+  const store = new SchemaStore({ cacheDir: root, fetch: async (url) => {
+    const failed = url.endsWith("/pl-retry/info.json") && ++failingRequests === 1;
+    if (url.endsWith("/pl-good/info.json")) { goodRequests++; }
+    const body = url.includes("/contents/docs/elements") ? []
+      : url.includes("/contents/") ? [
+        { name: "pl-good", type: "dir", sha: "b".repeat(40) },
+        { name: "pl-retry", type: "dir", sha: "c".repeat(40) },
+      ] : { additionalNames: [url.includes("pl-good") ? "pl-old-good" : "pl-old-retry"] };
+    return { ok: !failed, status: failed ? 503 : 200, text: async () => JSON.stringify(body), json: async () => body };
+  } });
+  const partial = await store.getElements(version);
+  assert.equal(partial?.get("pl_old_good")?.name, "pl-good");
+  assert.equal(partial?.has("pl-retry"), false);
+  assert.equal(fs.existsSync(path.join(root, version, "elements.json")), false);
+  const restored = await store.getElements(version);
+  assert.equal(restored?.get("pl_old_retry")?.name, "pl-retry");
+  assert.equal(failingRequests, 2); assert.equal(goodRequests, 1);
+  assert.equal(await store.getElements(version), restored);
+});
+
+test("a failed catalog version lookup can recover in the same store", async () => {
+  const root = fixture(); let lookups = 0;
+  const store = new SchemaStore({ cacheDir: root, fetch: async (url) => {
+    const failed = url.includes("/commits?") && ++lookups === 1;
+    const body = url.includes("/commits?") ? [{ sha: "a".repeat(40) }]
+      : url.includes("/contents/docs/elements") ? []
+      : url.includes("/contents/") ? [{ name: "pl-thing", type: "dir", sha: "b".repeat(40) }] : {};
+    return { ok: !failed, status: failed ? 403 : 200, text: async () => JSON.stringify(body), json: async () => body };
+  } });
+  assert.equal(await store.getElements("2026-01-01"), undefined);
+  assert.equal((await store.getElements("2026-01-01"))?.has("pl-thing"), true);
+  assert.equal(lookups, 2);
+});
+
 test("resolver links element bundles, extensions, inherited uses, and targeted invalidation", async () => {
   const root = fixture();
   write(root, "infoCourse.json", "{}");

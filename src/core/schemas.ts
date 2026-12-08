@@ -90,11 +90,17 @@ export class SchemaStore {
 
   getElements(version: PlVersion): Promise<BuiltinElements | undefined> {
     let pending = this.elements.get(version);
-    if (!pending) { this.elements.set(version, pending = this.loadElements(version)); }
+    if (!pending) {
+      pending = this.loadElements(version).then((result) => {
+        if (!result?.complete && this.elements.get(version) === pending) { this.elements.delete(version); }
+        return result?.catalog;
+      });
+      this.elements.set(version, pending);
+    }
     return pending;
   }
 
-  private async loadElements(version: PlVersion): Promise<BuiltinElements | undefined> {
+  private async loadElements(version: PlVersion): Promise<{ catalog: BuiltinElements; complete: boolean } | undefined> {
     try {
       const resolved = await this.resolve(version);
       if (!resolved) { return; }
@@ -105,7 +111,7 @@ export class SchemaStore {
           Array.isArray(entry) && typeof entry[0] === "string" &&
           typeof entry[1]?.name === "string" && typeof entry[1]?.docs === "string"
         )) { throw new Error("invalid cached element catalog"); }
-        return new Map(entries);
+        return { catalog: new Map(entries), complete: true };
       }
       const headers: Record<string, string> = { accept: "application/vnd.github+json" };
       if (this.options.githubToken) { headers.authorization = `Bearer ${this.options.githubToken}`; }
@@ -121,45 +127,58 @@ export class SchemaStore {
       let entries = await listing(directory);
       if (!entries) { directory = "elements"; entries = await listing(directory); }
       if (!entries) { throw new Error("built-in element directory not found"); }
-      const docs = await listing("docs/elements");
+      let complete = true;
+      const docs = await listing("docs/elements").catch((error) => {
+        complete = false;
+        this.problems.add(`could not load element documentation listing for PL ${version}: ${error}`);
+        return []; // Keep canonical names and link to the documentation index.
+      });
       const pages = new Set(docs?.filter((e) => e.type === "file").map((e) => e.name));
       const out = new Map<string, BuiltinElement>();
       const directories = entries.filter((entry) => entry.type === "dir" && /^[\w-]+$/.test(entry.name) && /^[0-9a-f]{40}$/.test(entry.sha));
       for (let i = 0; i < directories.length; i += 4) {
         await Promise.all(directories.slice(i, i + 4).map(async ({ name, sha }) => {
-          const metadataFile = path.join(this.options.cacheDir, "element-metadata", `${sha}.json`);
-          let info: { additionalNames?: unknown };
-          if (fs.existsSync(metadataFile)) {
-            info = JSON.parse(await fs.promises.readFile(metadataFile, "utf8"));
-          } else {
-            const response = await this.fetch(`https://raw.githubusercontent.com/${repo}/${resolved.ref}/${directory}/${name}/info.json`);
-            if (response.status === 404) { return; } // PL also skips folders without info.json.
-            if (!response.ok) { throw new Error(`could not load ${name}: HTTP ${response.status}`); }
-            info = await response.json() as typeof info;
-            try {
-              await fs.promises.mkdir(path.dirname(metadataFile), { recursive: true });
-              await fs.promises.writeFile(metadataFile, JSON.stringify(info));
-            } catch { /* A read-only cache must not disable analysis. */ }
-          }
-          const page = name === "pl-drawing" ? "pl-drawing/index.md"
-            : pages.has(`${name}.md`) ? `elements/${name}.md`
-            : docs ? "elements/index.md" : "elements.md";
-          const url = version === "latest"
-            ? `https://docs.prairielearn.com/${page.replace(/(?:index)?\.md$/, "")}`
-            : `https://github.com/${repo}/blob/${resolved.ref}/docs/${page}`;
-          const element = { name, docs: url };
-          const aliases = Array.isArray(info.additionalNames) ? info.additionalNames.filter((n): n is string => typeof n === "string") : [];
-          for (const key of [name, ...aliases]) {
-            out.set(key, element);
-            out.set(key.replaceAll("-", "_"), element);
+          try {
+            const metadataFile = path.join(this.options.cacheDir, "element-metadata", `${sha}.json`);
+            let info: { additionalNames?: unknown };
+            if (fs.existsSync(metadataFile)) {
+              info = JSON.parse(await fs.promises.readFile(metadataFile, "utf8"));
+            } else {
+              const response = await this.fetch(`https://raw.githubusercontent.com/${repo}/${resolved.ref}/${directory}/${name}/info.json`);
+              if (response.status === 404) { return; } // PL also skips folders without info.json.
+              if (!response.ok) { throw new Error(`could not load ${name}: HTTP ${response.status}`); }
+              info = await response.json() as typeof info;
+              if (!info || typeof info !== "object" || Array.isArray(info)) { throw new Error(`invalid metadata for ${name}`); }
+              try {
+                await fs.promises.mkdir(path.dirname(metadataFile), { recursive: true });
+                await fs.promises.writeFile(metadataFile, JSON.stringify(info));
+              } catch { /* A read-only cache must not disable analysis. */ }
+            }
+            const page = name === "pl-drawing" ? "pl-drawing/index.md"
+              : pages.has(`${name}.md`) ? `elements/${name}.md`
+              : docs ? "elements/index.md" : "elements.md";
+            const url = version === "latest"
+              ? `https://docs.prairielearn.com/${page.replace(/(?:index)?\.md$/, "")}`
+              : `https://github.com/${repo}/blob/${resolved.ref}/docs/${page}`;
+            const element = { name, docs: url };
+            const aliases = Array.isArray(info.additionalNames) ? info.additionalNames.filter((n): n is string => typeof n === "string") : [];
+            for (const key of [name, ...aliases]) {
+              out.set(key, element);
+              out.set(key.replaceAll("-", "_"), element);
+            }
+          } catch (error) {
+            complete = false;
+            this.problems.add(`could not load built-in element ${name} for PL ${version}: ${error}`);
           }
         }));
       }
-      try {
-        await fs.promises.mkdir(path.dirname(file), { recursive: true });
-        await fs.promises.writeFile(file, JSON.stringify([...out]));
-      } catch { /* Cache failures are nonfatal. */ }
-      return out;
+      if (complete) {
+        try {
+          await fs.promises.mkdir(path.dirname(file), { recursive: true });
+          await fs.promises.writeFile(file, JSON.stringify([...out]));
+        } catch { /* Cache failures are nonfatal. */ }
+      }
+      return { catalog: out, complete };
     } catch (error) {
       this.problems.add(`could not load built-in element catalog for PL ${version}: ${error}`);
       return;
@@ -202,7 +221,10 @@ export class SchemaStore {
   private resolve(version: PlVersion): Promise<ResolvedVersion | undefined> {
     let pending = this.resolving.get(version);
     if (!pending) {
-      pending = this.resolveUncached(version);
+      pending = this.resolveUncached(version).then((result) => {
+        if (!result && this.resolving.get(version) === pending) { this.resolving.delete(version); }
+        return result;
+      });
       this.resolving.set(version, pending);
     }
     return pending;
