@@ -47,6 +47,32 @@ test("resolver releases temporary caches even when a worker fails", async () => 
   assert.deepEqual([internals.reads.size, internals.listings.size, internals.bundles.size], [0, 0, 0]);
 });
 
+test("local question contents are not retained across the batch while templates stay shared", async () => {
+  const root = fixture();
+  question(root, "base", { info: {}, html: "base".repeat(16_000) });
+  const qids = Array.from({ length: 128 }, (_, i) => `q${i}`);
+  for (const qid of qids) { question(root, qid, { info: { template: "base" }, html: "local".repeat(1024), files: { "nested/file.txt": "data" } }); }
+  const resolver = createQuestionFileResolver({ courseRoot: root, questions: descriptors("base", ...qids) });
+  const internals = resolver as unknown as {
+    reads: Map<string, unknown>; listings: Map<string, unknown>; resolveQuestion(qid: string): Promise<unknown>;
+  };
+  const resolve = internals.resolveQuestion.bind(resolver);
+  vi.spyOn(internals, "resolveQuestion").mockImplementation(async (qid) => {
+    const result = await resolve(qid);
+    for (const file of [...internals.reads.keys(), ...internals.listings.keys()]) {
+      const relative = path.relative(path.join(root, "questions"), file);
+      assert.ok(relative === "base" || relative.startsWith(`base${path.sep}`), `retained local input: ${file}`);
+    }
+    return result;
+  });
+  const read = vi.spyOn(fs.promises, "readFile");
+  const results = await resolver.resolveAll();
+  assert.equal(results.size, 129);
+  assert.ok(results.get("q127")?.files.some((file) => file.path === "questions/base/question.html"));
+  const sharedReads = read.mock.calls.filter(([file]) => file === path.join(root, "questions/base/question.html")).length;
+  assert.ok(sharedReads >= 1 && sharedReads <= 2, `${sharedReads} reads of the shared template`);
+});
+
 test("resolves local, inherited, file, and directory dependencies with partial diagnostics", async () => {
   const root = fixture();
   write(root, "clientFilesCourse/site.css", "body {}\n");

@@ -224,15 +224,21 @@ class Resolver implements QuestionFileResolver {
     previous?.dependencies.forEach((target) => remove(this.dependents, target.path));
   }
 
-  private read(file: string): Promise<string | undefined> {
+  private read(file: string, shared = true): Promise<string | undefined> {
     let pending = this.reads.get(file);
-    if (!pending) { this.reads.set(file, pending = fs.promises.readFile(file, "utf8").catch(() => undefined)); }
+    if (!pending) {
+      pending = fs.promises.readFile(file, "utf8").catch(() => undefined);
+      if (shared) { this.reads.set(file, pending); }
+    }
     return pending;
   }
 
-  private list(directory: string): Promise<fs.Dirent[]> {
+  private list(directory: string, shared = true): Promise<fs.Dirent[]> {
     let pending = this.listings.get(directory);
-    if (!pending) { this.listings.set(directory, pending = fs.promises.readdir(directory, { withFileTypes: true })); }
+    if (!pending) {
+      pending = fs.promises.readdir(directory, { withFileTypes: true });
+      if (shared) { this.listings.set(directory, pending); }
+    }
     return pending;
   }
 
@@ -271,7 +277,7 @@ class Resolver implements QuestionFileResolver {
           continue;
         }
         dependencies.push({ kind: "file", path: sourceRelative });
-        const text = await this.read(sourcePath);
+        const text = await this.read(sourcePath, provenance === "template-local");
         if (text === undefined) { diagnostics.push(`${sourceRelative}: could not read file`); continue; }
         if (basename === "info.json") {
           const parsed = parseJsonDoc(text);
@@ -474,7 +480,7 @@ class Resolver implements QuestionFileResolver {
   ): Promise<void> {
     let entries: fs.Dirent[];
     try {
-      entries = await this.list(directory);
+      entries = await this.list(directory, provenance !== "question-local");
     } catch (error) {
       const relative = this.relativeOrNull(directory) ?? "outside course";
       diagnostics.push(
