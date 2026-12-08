@@ -12,7 +12,7 @@ function useLocation(use: ElementUse): vscode.Location {
 }
 
 export class ElementProvider implements vscode.DefinitionProvider, vscode.DocumentLinkProvider, vscode.HoverProvider, vscode.ReferenceProvider, vscode.CodeLensProvider, vscode.Disposable {
-  private readonly snapshots = new WeakMap<vscode.TextDocument, { version: number; tags: HtmlElement[] }>();
+  private readonly snapshots = new WeakMap<vscode.TextDocument, { version: number; revision: number | undefined; tags: HtmlElement[] }>();
   private readonly changed = new vscode.EventEmitter<void>();
   readonly onDidChangeCodeLenses = this.changed.event;
   private readonly subscriptions: vscode.Disposable[];
@@ -30,13 +30,16 @@ export class ElementProvider implements vscode.DefinitionProvider, vscode.Docume
   }
 
   private async tags(document: vscode.TextDocument): Promise<HtmlElement[]> {
-    if (analysisPolicy()?.elementsEnabled(document.uri) === false || !document.uri.fsPath.endsWith(`${path.sep}question.html`)) { return []; }
+    const policy = analysisPolicy();
+    if (policy?.elementsEnabled(document.uri) === false || !document.uri.fsPath.endsWith(`${path.sep}question.html`)) { return []; }
+    const revision = policy?.revision;
     let snapshot = this.snapshots.get(document);
-    if (snapshot?.version !== document.version) {
+    if (snapshot?.version !== document.version || snapshot.revision !== revision) {
       const version = document.version;
-      const tags = await scanHtmlAsync(document.getText(), true, () => version === document.version && analysisPolicy()?.elementsEnabled(document.uri) !== false);
-      if (version !== document.version) { return []; }
-      this.snapshots.set(document, snapshot = { version, tags });
+      const isCurrent = () => version === document.version && revision === policy?.revision && policy?.elementsEnabled(document.uri) !== false;
+      const tags = await scanHtmlAsync(document.getText(), true, isCurrent);
+      if (!isCurrent()) { return []; }
+      this.snapshots.set(document, snapshot = { version, revision, tags });
     }
     return snapshot.tags;
   }

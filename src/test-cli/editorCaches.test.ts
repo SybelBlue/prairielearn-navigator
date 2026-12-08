@@ -71,6 +71,8 @@ import { CourseCache } from "../filewatchers/courseCache";
 import { ConfigProvider } from "../providers/config";
 import { QuestionCache } from "../filewatchers/questionCache";
 import { automaticText } from "../providers/fileEdits";
+import { ElementProvider } from "../providers/elements";
+import * as html from "../core/html";
 
 let root: string;
 let policy: AnalysisPolicy;
@@ -301,3 +303,34 @@ test("unrelated editor settings do not invalidate analysis or course configurati
   change("prairielearn-navigator.diagnostics.schema");
   assert.equal(analysisChanges, 1); assert.equal(configChanges, 1);
 });
+
+for (const reenableDuringScan of [false, true]) {
+  test(`an aborted element scan is retried after enabling analysis ${reenableDuringScan ? "during" : "after"} the scan`, async () => {
+    const { cache } = referenceCache();
+    const provider = new ElementProvider({} as CourseCache, { onChanged: new mock.Emitter<void>().event } as ConfigProvider, cache);
+    disposables.push(provider);
+    const model = { uri: mock.vscode.Uri.file(write("questions/q/question.html", "<my-el/>")), version: 1, getText: () => "<my-el/>" };
+    const internals = provider as unknown as { tags(document: typeof model): Promise<html.HtmlElement[]> };
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const scan = vi.spyOn(html, "scanHtmlAsync").mockImplementationOnce(async (_text, _closing, isCurrent) => {
+      await gate;
+      assert.equal(isCurrent?.(), false);
+      return [];
+    });
+    const setEnabled = (enabled: boolean) => {
+      mock.settings.set("elementAnalysis.enabled", enabled);
+      mock.changes.fire({ affectsConfiguration: (section) => section === "prairielearn-navigator.elementAnalysis.enabled" });
+    };
+    const pending = internals.tags(model);
+    setEnabled(false);
+    if (reenableDuringScan) { setEnabled(true); }
+    release();
+    assert.deepEqual(await pending, []);
+    if (!reenableDuringScan) { setEnabled(true); }
+    assert.deepEqual((await internals.tags(model)).map((tag) => tag.name), ["my-el"]);
+    assert.equal(scan.mock.calls.length, 2);
+    await internals.tags(model);
+    assert.equal(scan.mock.calls.length, 2);
+  });
+}
