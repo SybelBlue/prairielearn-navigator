@@ -39,6 +39,11 @@ export class QuestionCache {
   constructor(private courseCache: CourseCache) {
     // capture all question changes so that missing server.py/html files trigger
     this.fileWatcher = new FileWatcher("**/questions/**");
+    const queue = (uri: vscode.Uri) => {
+      if (this.isQuestionInfo(uri)) {
+        this.pendingUris.set(uri.fsPath, uri); this.notifyPending = true; this.scheduleUpdate();
+      }
+    };
 
     this.disposables.push(
       ...(analysisPolicy() ? [analysisPolicy()!.onChanged(() => { this.rebuildPending = true; this.notifyPending = true; this.scheduleUpdate(); })] : []),
@@ -49,8 +54,16 @@ export class QuestionCache {
         this.scheduleUpdate();
       }),
       vscode.workspace.onDidChangeTextDocument(({ document }) => {
-        if (this.isQuestionInfo(document.uri)) {
-          this.pendingUris.set(document.uri.fsPath, document.uri); this.notifyPending = true; this.scheduleUpdate();
+        queue(document.uri);
+      }),
+      vscode.workspace.onDidCloseTextDocument((document) => queue(document.uri)),
+      vscode.window.tabGroups.onDidChangeTabs(({ closed }) => {
+        for (const tab of closed) {
+          if (!(tab.input instanceof vscode.TabInputText)) { continue; }
+          const uri = tab.input.uri;
+          const open = vscode.window.tabGroups.all.some((group) => group.tabs.some((other) =>
+            other.input instanceof vscode.TabInputText && other.input.uri.toString() === uri.toString()));
+          if (!open) { queue(uri); }
         }
       }),
       this.courseCache.onUpdated(() => {

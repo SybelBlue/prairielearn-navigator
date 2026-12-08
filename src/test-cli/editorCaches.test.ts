@@ -58,7 +58,7 @@ const mock = vi.hoisted(() => {
       commands.set(name, command); return { dispose: () => commands.delete(name) };
     } },
   };
-  return { vscode, settings, documents, files, changes, textChanges, closes, watchers, Emitter };
+  return { vscode, settings, documents, files, changes, textChanges, closes, tabs, watchers, Emitter };
 });
 vi.mock("vscode", () => mock.vscode);
 
@@ -231,3 +231,23 @@ test("a superseded question rebuild never publishes or announces partial state",
   await vi.runAllTimersAsync();
   assert.deepEqual(notifications, [["new", "q"]]);
 });
+
+for (const close of ["document", "tab"]) {
+  test(`discarded question tags revert to disk after ${close} close`, async () => {
+    vi.useFakeTimers();
+    mock.settings.set("analysis.maxFileSizeKB", 0);
+    const file = write("questions/q/info.json", '{"tags":["saved"]}');
+    const uri = mock.vscode.Uri.file(file);
+    const model = { uri, isDirty: true, isClosed: false, version: 1, lineCount: 1, getText: () => '{"tags":["discarded"]}' };
+    mock.documents.push(model); mock.files.push(uri);
+    const cache = await questionCache();
+    await vi.advanceTimersByTimeAsync(100);
+    assert.deepEqual(cache.getTags(), ["discarded"]);
+    model.isDirty = false; model.isClosed = close === "document";
+    model.getText = () => fs.readFileSync(file, "utf8");
+    if (close === "document") { mock.closes.fire(model); }
+    else { mock.tabs.fire({ closed: [{ input: Object.assign(new mock.vscode.TabInputText(), { uri }) }] }); }
+    await vi.advanceTimersByTimeAsync(100);
+    assert.deepEqual(cache.getTags(), ["saved"]);
+  });
+}
