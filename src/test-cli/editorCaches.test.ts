@@ -42,6 +42,7 @@ const mock = vi.hoisted(() => {
       textDocuments: documents,
       getConfiguration: () => ({ get: (name: string, fallback?: unknown) => settings.get(name) ?? fallback }),
       onDidChangeConfiguration: changes.event, onDidChangeTextDocument: textChanges.event, onDidCloseTextDocument: closes.event,
+      onDidOpenTextDocument: new Emitter<unknown>().event,
       findFiles: async () => [...files],
       createFileSystemWatcher: () => {
         const watcher = { create: new Emitter<Uri>(), change: new Emitter<Uri>(), remove: new Emitter<Uri>() }; watchers.push(watcher);
@@ -62,6 +63,7 @@ const mock = vi.hoisted(() => {
     commands: { registerCommand: (name: string, command: (...args: never[]) => unknown) => {
       commands.set(name, command); return { dispose: () => commands.delete(name) };
     } },
+    languages: { createDiagnosticCollection: () => ({ dispose() {} }) },
   };
   return { vscode, settings, documents, files, changes, textChanges, closes, tabs, commands, groups, watchers, Emitter };
 });
@@ -79,6 +81,8 @@ import * as html from "../core/html";
 import { courseRelativePath } from "../core/courseFiles";
 import { isCheckable, runRules } from "../core/rules/run";
 import { SchemaStore } from "../core/schemas";
+import { FileReferenceProvider } from "../providers/fileReferences";
+import { RuleDiagnosticCollection } from "../providers/diagnostics";
 
 let root: string;
 let policy: AnalysisPolicy;
@@ -622,4 +626,30 @@ test("document links attempt an unavailable built-in catalog once per request", 
   assert.equal(getElements.mock.calls.length, 1);
   await provider.provideDocumentLinks(model as never);
   assert.equal(getElements.mock.calls.length, 2);
+});
+
+test("disposed diagnostic and reference providers detach policy, course, and index listeners", () => {
+  vi.useFakeTimers();
+  const courses = new mock.Emitter<string[]>(), configs = new mock.Emitter<void>();
+  const references = new mock.Emitter<{ affected: string[] }>();
+  const course = { onUpdated: courses.event } as unknown as CourseCache;
+  const config = { onChanged: configs.event } as unknown as ConfigProvider;
+  const index = { onChanged: references.event } as unknown as ReferenceIndexCache;
+  const provider = new FileReferenceProvider(course, config, index);
+  const diagnostics = new RuleDiagnosticCollection(course, index, config);
+  const subscriptions = diagnostics.subscriptions();
+  const cleanup = { dispose: () => { subscriptions.forEach((s) => s.dispose()); provider.dispose(); } }; disposables.push(cleanup);
+  const internals = provider as unknown as { cache: WeakMap<object, unknown> };
+  const before = internals.cache;
+  const schedules = vi.spyOn(diagnostics as unknown as { scheduleCheckAll(): void }, "scheduleCheckAll").mockImplementation(() => {});
+  mock.changes.fire({ affectsConfiguration: () => true });
+  assert.notEqual(internals.cache, before);
+  assert.equal(schedules.mock.calls.length, 1);
+  cleanup.dispose();
+  const after = internals.cache;
+  mock.changes.fire({ affectsConfiguration: () => true }); configs.fire(); courses.fire([]); references.fire({ affected: [] });
+  assert.equal(internals.cache, after);
+  assert.equal(schedules.mock.calls.length, 1);
+  assert.deepEqual([courses.listeners.size, configs.listeners.size, references.listeners.size], [0, 0, 0]);
+  assert.equal((policy as unknown as { changed: { listeners: Set<unknown> } }).changed.listeners.size, 0);
 });

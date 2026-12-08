@@ -42,6 +42,7 @@ export class RuleDiagnosticCollection {
   private checkAllTimer: NodeJS.Timeout | undefined;
   private referencedFiles = new Set<string>();
   private referencedFilesTimer: NodeJS.Timeout | undefined;
+  private readonly listeners: vscode.Disposable[] = [];
 
   constructor(
     private courseCache: CourseCache,
@@ -58,11 +59,14 @@ export class RuleDiagnosticCollection {
 
     // A referenced file appearing, changing, or disappearing only affects
     // the files that reference it
-    references.onChanged(({ affected }) => this.scheduleReferencedFiles(affected));
-    configs.onChanged(() => this.scheduleCheckAll());
-    courseCache.onUpdated(() => this.scheduleCheckAll());
+    this.listeners.push(
+      references.onChanged(({ affected }) => this.scheduleReferencedFiles(affected)),
+      configs.onChanged(() => this.scheduleCheckAll()),
+      courseCache.onUpdated(() => this.scheduleCheckAll()),
+    );
     this.scheduleCheckAll();
-    analysisPolicy()?.onChanged(({ uri }) => {
+    const policy = analysisPolicy();
+    if (policy) { this.listeners.push(policy.onChanged(({ uri }) => {
       if (uri) {
         this.generation.set(uri.fsPath, (this.generation.get(uri.fsPath) ?? 0) + 1);
         void this.checkFile(uri.fsPath);
@@ -70,7 +74,7 @@ export class RuleDiagnosticCollection {
       }
       this.generation.forEach((generation, file) => this.generation.set(file, generation + 1));
       this.scheduleCheckAll();
-    });
+    })); }
   }
 
   subscriptions(): vscode.Disposable[] {
@@ -115,6 +119,7 @@ export class RuleDiagnosticCollection {
       }
     };
     return [
+      ...this.listeners,
       this.collection,
       this.courseCollection,
       watcher,

@@ -146,6 +146,7 @@ export function activate(context: vscode.ExtensionContext) {
     courseCache,
     policy,
     elementProvider,
+    fileReferenceProvider,
     instanceCache,
     questionCache,
     questionSourceSwitcher,

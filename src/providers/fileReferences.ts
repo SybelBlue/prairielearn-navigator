@@ -31,26 +31,28 @@ export class FileReferenceProvider
     vscode.DefinitionProvider,
     vscode.DocumentLinkProvider,
     vscode.ReferenceProvider,
-    vscode.CodeLensProvider
+    vscode.CodeLensProvider,
+    vscode.Disposable
 {
   private cache = new WeakMap<vscode.TextDocument, { version: number; refs: FileRef[] }>();
   private onDidChangeCodeLensesEmitter = new vscode.EventEmitter<void>();
   public readonly onDidChangeCodeLenses = this.onDidChangeCodeLensesEmitter.event;
+  private readonly subscriptions: vscode.Disposable[] = [];
 
   constructor(
     private courseCache: CourseCache,
     private configs: ConfigProvider,
     private references: ReferenceIndexCache
   ) {
-    references.onChanged(() => this.onDidChangeCodeLensesEmitter.fire());
+    this.subscriptions.push(references.onChanged(() => this.onDidChangeCodeLensesEmitter.fire()));
     // Courses or settings changing can change what a document refers to
     const reset = () => {
       this.cache = new WeakMap();
       this.onDidChangeCodeLensesEmitter.fire();
     };
-    courseCache.onUpdated(reset);
-    configs.onChanged(reset);
-    analysisPolicy()?.onChanged(({ configuration }) => { if (configuration) { reset(); } });
+    this.subscriptions.push(courseCache.onUpdated(reset), configs.onChanged(reset));
+    const policy = analysisPolicy();
+    if (policy) { this.subscriptions.push(policy.onChanged(({ configuration }) => { if (configuration) { reset(); } })); }
   }
 
   /** References in `document`, extracted once per document version. */
@@ -166,6 +168,11 @@ export class FileReferenceProvider
         arguments: [uses.map(useLocation)],
       }),
     ];
+  }
+
+  dispose() {
+    this.subscriptions.forEach((subscription) => subscription.dispose());
+    this.onDidChangeCodeLensesEmitter.dispose();
   }
 }
 
