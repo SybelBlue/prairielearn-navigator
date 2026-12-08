@@ -1,0 +1,125 @@
+import * as assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, beforeEach, test, vi } from "vitest";
+
+const mock = vi.hoisted(() => {
+  class Emitter<T> {
+    listeners = new Set<(value: T) => void>();
+    event = (listener: (value: T) => void) => { this.listeners.add(listener); return { dispose: () => this.listeners.delete(listener) }; };
+    fire(value: T) { this.listeners.forEach((listener) => listener(value)); }
+    dispose() { this.listeners.clear(); }
+  }
+  class Uri {
+    scheme = "file";
+    authority = "";
+    query = "";
+    fragment = "";
+    constructor(readonly fsPath: string) {}
+    get path() { return this.fsPath; }
+    static file(file: string) { return new Uri(file); }
+    with(change: { path?: string }) { return new Uri(change.path ?? this.fsPath); }
+    toString() { return `file://${this.fsPath}`; }
+    toJSON() { return { scheme: this.scheme, path: this.fsPath }; }
+  }
+  class Position { constructor(readonly line: number, readonly character: number) {} }
+  class Range { constructor(readonly start: Position, readonly end: Position) {} }
+  const changes = new Emitter<{ affectsConfiguration: (section: string) => boolean }>();
+  const textChanges = new Emitter<{ document: unknown }>();
+  const closes = new Emitter<unknown>();
+  const tabs = new Emitter<{ closed: unknown[] }>();
+  const settings = new Map<string, unknown>();
+  const documents: unknown[] = [];
+  const commands = new Map<string, (...args: never[]) => unknown>();
+  const watchers: { create: Emitter<Uri>; change: Emitter<Uri>; remove: Emitter<Uri> }[] = [];
+  const vscode = {
+    EventEmitter: Emitter, Uri, Position, Range,
+    StatusBarAlignment: { Right: 1 }, TabInputText: class {}, TabInputTextDiff: class {},
+    workspace: {
+      textDocuments: documents,
+      getConfiguration: () => ({ get: (name: string, fallback?: unknown) => settings.get(name) ?? fallback }),
+      onDidChangeConfiguration: changes.event, onDidChangeTextDocument: textChanges.event, onDidCloseTextDocument: closes.event,
+      findFiles: async () => [],
+      createFileSystemWatcher: () => {
+        const watcher = { create: new Emitter<Uri>(), change: new Emitter<Uri>(), remove: new Emitter<Uri>() }; watchers.push(watcher);
+        return { onDidCreate: watcher.create.event, onDidChange: watcher.change.event, onDidDelete: watcher.remove.event, dispose() {} };
+      },
+      asRelativePath: (uri: Uri) => uri.fsPath,
+    },
+    window: {
+      createStatusBarItem: () => ({ text: "", tooltip: "", command: "", show() {}, hide() {}, dispose() {} }),
+      tabGroups: { all: [], onDidChangeTabs: tabs.event },
+      onDidChangeActiveTextEditor: new Emitter<unknown>().event,
+      showWarningMessage: async () => undefined,
+    },
+    commands: { registerCommand: (name: string, command: (...args: never[]) => unknown) => {
+      commands.set(name, command); return { dispose: () => commands.delete(name) };
+    } },
+  };
+  return { vscode, settings, documents, changes, textChanges, closes, watchers, Emitter };
+});
+vi.mock("vscode", () => mock.vscode);
+
+import { AnalysisPolicy } from "../analysisPolicy";
+import { loadConfig } from "../core/config";
+import { ReferenceIndexCache } from "../filewatchers/referenceIndexCache";
+import { CourseCache } from "../filewatchers/courseCache";
+import { ConfigProvider } from "../providers/config";
+
+let root: string;
+let policy: AnalysisPolicy;
+const disposables: { dispose(): void }[] = [];
+function write(file: string, text: string) { const target = path.join(root, file); fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, text); return target; }
+function referenceCache() {
+  const courseChanges = new mock.Emitter<string[]>();
+  const configChanges = new mock.Emitter<void>();
+  const cache = new ReferenceIndexCache({ getCourseIdFor: () => root, onUpdated: courseChanges.event } as unknown as CourseCache,
+    { configFor: () => loadConfig(root).config, onChanged: configChanges.event } as unknown as ConfigProvider, 0);
+  disposables.push(cache);
+  return { cache, configChanges };
+}
+
+beforeEach(() => {
+  root = fs.mkdtempSync(path.join(os.tmpdir(), "pl-editor-cache-"));
+  mock.settings.clear(); mock.documents.length = 0; mock.watchers.length = 0;
+  policy = new AnalysisPolicy(); disposables.push(policy);
+});
+afterEach(() => { disposables.splice(0).reverse().forEach((d) => d.dispose()); fs.rmSync(root, { recursive: true, force: true }); });
+
+test("excluded assessments and course definitions remain indexed without limit skips", async () => {
+  write("infoCourse.json", '{"tags":[{"name":"defined"}]}');
+  const info = write("questions/q/info.json", '{"tags":["defined"]}');
+  const assessment = write("courseInstances/Archive/assessments/a/infoAssessment.json", '{"zones":[{"questions":[{"id":"q"}]}]}');
+  policy.setExcludes((uri) => uri.fsPath === path.join(root, "infoCourse.json") || uri.fsPath === assessment);
+  assert.equal(await policy.readText(assessment), undefined);
+  const { cache } = referenceCache();
+  const index = (await cache.whenIndexed(mock.vscode.Uri.file(info)))!;
+  assert.equal(index.complete, true);
+  assert.equal(index.usesOf(path.join(root, "questions/q")).length, 1);
+  assert.equal(index.namesDefined("tags").has("defined"), true);
+});
+
+test("excluded dirty documents still obey limits while contributing their live references", async () => {
+  const info = write("infoCourse.json", "{}");
+  const file = write("courseInstances/Archive/assessments/a/infoAssessment.json", "{}");
+  const text = '{"zones":[{"questions":[{"id":"dirty"}]}]}';
+  mock.documents.push({ uri: mock.vscode.Uri.file(file), isDirty: true, isClosed: false, version: 1, lineCount: 1, getText: () => text });
+  policy.setExcludes((uri) => uri.fsPath === file);
+  mock.settings.set("analysis.maxFileSizeKB", 0);
+  const { cache } = referenceCache();
+  const index = (await cache.whenIndexed(mock.vscode.Uri.file(info)))!;
+  assert.equal(index.complete, true);
+  assert.equal(index.usesOf(path.join(root, "questions/dirty")).length, 1);
+});
+
+test("actual oversized excluded files still make reference coverage incomplete", async () => {
+  const info = write("infoCourse.json", "{}");
+  const file = write("questions/q/info.json", "{\n\"title\":\"Q\"\n}");
+  policy.setExcludes((uri) => uri.fsPath === file);
+  mock.settings.set("analysis.maxFileLines", 1);
+  const { cache } = referenceCache();
+  const index = (await cache.whenIndexed(mock.vscode.Uri.file(info)))!;
+  assert.equal(index.complete, false);
+  assert.equal(index.skippedFiles.has(file), true);
+});

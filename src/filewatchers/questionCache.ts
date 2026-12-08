@@ -102,7 +102,7 @@ export class QuestionCache {
     this.indexedUris.set(uri.fsPath, quid);
     let rawData: string;
     try {
-      const text = analysisPolicy() ? analysisPolicy()!.readTextSync(uri) : fs.readFileSync(uri.fsPath, "utf-8");
+      const text = analysisPolicy() ? analysisPolicy()!.readTextSync(uri, false) : fs.readFileSync(uri.fsPath, "utf-8");
       if (text === undefined) { this.questionIds.push(quid); return; }
       rawData = text;
     } catch (error) {

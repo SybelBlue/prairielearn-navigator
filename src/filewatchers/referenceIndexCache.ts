@@ -111,7 +111,8 @@ export class ReferenceIndexCache {
     const policy = analysisPolicy();
     const done: Promise<ReferenceIndex> = indexCourseAsync(courseRoot, plDate, 32, {
       elements: policy?.elementsEnabled(vscode.Uri.file(courseRoot)),
-      readText: policy ? (file) => policy.readText(file) : undefined,
+      // Excludes suppress diagnostics, not the references needed by other files.
+      readText: policy ? (file) => policy.readText(file, false) : undefined,
       isCurrent: () => this.building.get(courseRoot)?.done === done,
     }).then(async (index) => {
       if (this.building.get(courseRoot)?.done !== done) {
@@ -121,7 +122,7 @@ export class ReferenceIndexCache {
       for (const doc of vscode.workspace.textDocuments) {
         if (doc.isDirty && doc.uri.fsPath.startsWith(courseRoot) && index.indexes(doc.uri.fsPath)) {
           const version = doc.version;
-          if (!policy || policy.allowDocument(doc)) {
+          if (!policy || policy.allowDocument(doc, false)) {
             await index.updateAsync(doc.uri.fsPath, doc.getText(), () =>
               this.building.get(courseRoot)?.done === done && version === doc.version);
           }
@@ -200,7 +201,7 @@ export class ReferenceIndexCache {
       const before = questionsUsedIn(index, file);
       const namesBefore = JSON.stringify(index.namesIn(file));
       const definedBefore = definedNames(index);
-      const content = policy ? await policy.readText(file) : text ?? await fs.promises.readFile(file, "utf8").catch(() => undefined);
+      const content = policy ? await policy.readText(file, false) : text ?? await fs.promises.readFile(file, "utf8").catch(() => undefined);
       if (this.indexes.get(courseRoot) !== index || revision !== policy?.revision || generation !== this.generations.get(file)) { return; }
       if (content !== undefined) {
         await index.updateAsync(file, content, () => this.indexes.get(courseRoot) === index && generation === this.generations.get(file) && revision === policy?.revision);

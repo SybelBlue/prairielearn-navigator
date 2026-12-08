@@ -84,8 +84,8 @@ export class AnalysisPolicy implements vscode.Disposable {
     this.updateStatus();
   }
 
-  allowDocument(doc: vscode.TextDocument): boolean {
-    if (this.excluded(doc.uri)) { return false; }
+  allowDocument(doc: vscode.TextDocument, respectExcludes = true): boolean {
+    if (respectExcludes && this.excluded(doc.uri)) { return false; }
     if (this.overrides.has(doc.uri.toString())) { return true; }
     const cached = this.documents.get(doc);
     if (cached?.version === doc.version && cached.revision === this.revision) { return cached.allowed; }
@@ -114,10 +114,10 @@ export class AnalysisPolicy implements vscode.Disposable {
   }
 
   /** Small synchronous consumers are bounded by stat before reading contents. */
-  readTextSync(uri: vscode.Uri): string | undefined {
-    if (this.excluded(uri)) { return; }
+  readTextSync(uri: vscode.Uri, respectExcludes = true): string | undefined {
+    if (respectExcludes && this.excluded(uri)) { return; }
     const open = vscode.workspace.textDocuments.find((doc) => doc.uri.toString() === uri.toString() && !doc.isClosed && (doc.isDirty || fs.existsSync(uri.fsPath)));
-    if (open) { return this.allowDocument(open) ? open.getText() : undefined; }
+    if (open) { return this.allowDocument(open, respectExcludes) ? open.getText() : undefined; }
     try {
       const limits = this.limits(uri);
       const size = fs.statSync(uri.fsPath).size;
@@ -150,11 +150,11 @@ export class AnalysisPolicy implements vscode.Disposable {
     } catch { return; }
   }
 
-  async readText(file: string): Promise<string | undefined> {
+  async readText(file: string, respectExcludes = true): Promise<string | undefined> {
     const uri = vscode.Uri.file(file);
-    if (this.excluded(uri)) { return; }
+    if (respectExcludes && this.excluded(uri)) { return; }
     const open = vscode.workspace.textDocuments.find((doc) => doc.uri.toString() === uri.toString() && !doc.isClosed && (doc.isDirty || fs.existsSync(file)));
-    if (open) { return this.allowDocument(open) ? open.getText() : undefined; }
+    if (open) { return this.allowDocument(open, respectExcludes) ? open.getText() : undefined; }
     try {
       const limits = this.limits(uri);
       const override = this.overrides.has(uri.toString());
