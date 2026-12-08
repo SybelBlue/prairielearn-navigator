@@ -161,11 +161,12 @@ Navigator content analysis. Exceeding either limit pauses analysis for that file
 
 Opening a skipped file shows a nonmodal warning with **Analyse Anyway** and
 **Open Settings**. The override lasts through edits and saves until the last tab
-for that file closes or VS Code reloads. It does not alter settings or bypass
-exclusions or the element switch. **PrairieLearn: Analyse File Anyway** also
+for that file closes or VS Code reloads. It does not alter settings, enable
+diagnostics for excluded files, or bypass the element switch. **PrairieLearn: Analyse File Anyway** also
 restores analysis after dismissing a warning. The status bar lists background
 skips; usage counts are marked incomplete and unsupported cross-file diagnostics
-are suppressed while inputs are missing.
+are suppressed while inputs are missing. `excludes` suppresses diagnostics;
+navigation and semantic reference counts still work with excluded files.
 
 These controls apply only to the editor. Explicit CLI and library calls perform
 full analysis, and editor rename/removal commands build complete reference data

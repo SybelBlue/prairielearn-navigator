@@ -217,10 +217,10 @@ export class AnalysisPolicy implements vscode.Disposable {
       const value = Reflect.get(target, key);
       if (typeof value !== "function" || !String(key).startsWith("provide")) { return typeof value === "function" ? value.bind(target) : value; }
       return async (document: vscode.TextDocument, ...args: unknown[]) => {
-        if (!this.allowDocument(document)) { return; }
+        if (!this.allowDocument(document, false)) { return; }
         const revision = this.revision, version = document.version;
         const result = await value.call(target, document, ...args);
-        return revision === this.revision && version === document.version && this.allowDocument(document) ? result : undefined;
+        return revision === this.revision && version === document.version && this.allowDocument(document, false) ? result : undefined;
       };
     } });
   }

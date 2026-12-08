@@ -165,4 +165,28 @@ suite("Element analysis controls", () => {
       fs.rmSync(directory, { recursive: true, force: true });
     }
   });
+
+  test("excluded assessments retain navigation while diagnostics remain excluded", async function () {
+    this.timeout(15_000);
+    const directory = path.join(course, "courseInstances/Archive/assessments/reviewExcluded");
+    const uri = vscode.Uri.file(path.join(directory, "infoAssessment.json"));
+    const settings = vscode.workspace.getConfiguration("prairielearn-navigator");
+    try {
+      write(uri.fsPath, '{"zones":[{"questions":[{"id":"good"},{"id":"missingQuestion"}]}]}');
+      await settings.update("excludes", ["courseInstances/Archive/**"], vscode.ConfigurationTarget.Workspace);
+      const document = await vscode.workspace.openTextDocument(uri);
+      await vscode.window.showTextDocument(document);
+      const position = document.positionAt(document.getText().indexOf('"good"') + 1);
+      await waitFor(() => vscode.commands.executeCommand<vscode.Location[]>("vscode.executeDefinitionProvider", uri, position),
+        (items) => !!items?.some((item) => item.uri?.fsPath === path.join(course, "questions/good/question.html")));
+      const links = await vscode.commands.executeCommand<vscode.DocumentLink[]>("vscode.executeLinkProvider", uri);
+      assert.ok(links.some((link) => link.target?.fsPath === path.join(course, "questions/good/question.html")));
+      await vscode.commands.executeCommand("vscode.executeReferenceProvider", uri, position);
+      assert.deepEqual(diagnostics(uri), []);
+    } finally {
+      await settings.update("excludes", undefined, vscode.ConfigurationTarget.Workspace);
+      await vscode.commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
 });

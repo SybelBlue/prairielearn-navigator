@@ -68,6 +68,7 @@ import { ReferenceIndexCache } from "../filewatchers/referenceIndexCache";
 import { CourseCache } from "../filewatchers/courseCache";
 import { ConfigProvider } from "../providers/config";
 import { QuestionCache } from "../filewatchers/questionCache";
+import { automaticText } from "../providers/fileEdits";
 
 let root: string;
 let policy: AnalysisPolicy;
@@ -251,3 +252,18 @@ for (const close of ["document", "tab"]) {
     assert.deepEqual(cache.getTags(), ["saved"]);
   });
 }
+
+test("interactive providers and their metadata reads ignore diagnostic exclusions but retain limits", async () => {
+  mock.settings.set("analysis.maxFileSizeKB", 0);
+  const file = write("infoCourse.json", "{}");
+  policy.setExcludes(() => true);
+  const model = { uri: mock.vscode.Uri.file(file), version: 1, lineCount: 1, getText: () => "{}" };
+  const provideHover = vi.fn((_document: unknown) => "hover");
+  const guarded = policy.guard({ provideHover });
+  assert.equal(await guarded.provideHover(model as never), "hover");
+  assert.equal(automaticText(file), "{}");
+  mock.settings.set("analysis.maxFileLines", 1);
+  model.version++; model.lineCount = 2;
+  assert.equal(await guarded.provideHover(model as never), undefined);
+  assert.equal(provideHover.mock.calls.length, 1);
+});

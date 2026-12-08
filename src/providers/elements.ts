@@ -2,7 +2,6 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { analysisPolicy } from "../analysisPolicy";
-import { isExcluded } from "../core/config";
 import { ElementDefinition, ElementUse, elementDefinition } from "../core/elements";
 import { HtmlElement, scanHtmlAsync } from "../core/html";
 import { CourseCache, ReferenceIndexCache } from "../filewatchers";
@@ -52,11 +51,10 @@ export class ElementProvider implements vscode.DefinitionProvider, vscode.Docume
     if (!root) { return; }
     const file = path.join(root, "elements", name, "info.json");
     const policy = analysisPolicy();
-    const text = isExcluded(this.configs.configFor(root), file) ? undefined
-      : policy ? await policy.readText(file) : await fs.promises.readFile(file, "utf8").catch(() => undefined);
+    const text = policy ? await policy.readText(file, false) : await fs.promises.readFile(file, "utf8").catch(() => undefined);
     if (text !== undefined) { return elementDefinition(root, file, text); }
     // Recognizing a local definition needs no content analysis. Preserve its
-    // precedence when limits/exclusions prevent reading the controller field.
+    // precedence when file limits prevent reading the controller field.
     if (fs.statSync(file, { throwIfNoEntry: false })?.isFile()) {
       return { name, info: file, directory: path.dirname(file) };
     }
