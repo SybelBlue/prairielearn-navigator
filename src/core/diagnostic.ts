@@ -37,6 +37,20 @@ export interface Diagnostic {
   metadata?: DiagnosticMetadata;
 }
 
+/** O(n) construction, O(log lines) lookup; positions are 1-based. */
+export function positionLookup(text: string) {
+  const starts = [0];
+  for (const match of text.matchAll(/\r\n|\r|\n/g)) { starts.push(match.index + match[0].length); }
+  return (offset: number) => {
+    let lo = 0, hi = starts.length;
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (starts[mid] <= offset) { lo = mid; } else { hi = mid; }
+    }
+    return { line: lo + 1, column: offset - starts[lo] + 1 };
+  };
+}
+
 /** 1-based line/column for a character offset. */
 export function offsetToPosition(
   text: string,

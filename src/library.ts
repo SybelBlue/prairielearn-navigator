@@ -35,6 +35,7 @@ export { parseJsonDoc, strictJsonErrors, type JsonDoc, type JsonPath } from "./c
 export { appendJsonEdits, jsonValueRange, type JsonFocus } from "./core/jsonEdits.js";
 export { today, type IsoDate } from "./core/plVersion.js";
 export { indexCourse, type ReferenceIndex, type Use, type UsedNames } from "./core/referenceIndex.js";
+export { type ElementUse, type ElementDefinition } from "./core/elements.js";
 export {
   removedFileSuppressionPlan,
   removeNouns,

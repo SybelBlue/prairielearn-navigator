@@ -104,6 +104,10 @@
           "dark": "assets/python-dark.svg"
         },
         "enablement": "prairielearn-navigator.inQuestion && prairielearn-navigator.serverPyExists && prairielearn-navigator.currentQuestionFile != serverPy"
+      },
+      {
+        "command": "prairielearn-navigator.analyseFileAnyway",
+        "title": "PrairieLearn: Analyse File Anyway"
       }
     ],
     "configuration": {
@@ -720,6 +724,46 @@
           "default": [],
           "scope": "resource",
           "markdownDescription": "Glob patterns of files never to check, relative to the workspace folder, e.g. `courseInstances/Archive/**`. Added to the course's `.pl-navigator.jsonc` `excludes`."
+        },
+        "prairielearn-navigator.elementAnalysis.enabled": {
+          "type": "boolean",
+          "default": true,
+          "scope": "resource",
+          "markdownDescription": "Enable element navigation, documentation, usage analysis, dependencies, and element-specific file checks. General JSON validation remains enabled. Applies only in VS Code."
+        },
+        "prairielearn-navigator.analysis.maxFileLines": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 10000,
+          "scope": "resource",
+          "description": "Maximum lines for automatic Navigator analysis. Zero disables this limit."
+        },
+        "prairielearn-navigator.analysis.maxFileSizeKB": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 1024,
+          "scope": "resource",
+          "description": "Maximum UTF-8 file size in KiB for automatic Navigator analysis. Zero disables this limit."
+        },
+        "prairielearn-navigator.diagnostics.element-shadows-builtin": {
+          "type": "string",
+          "enum": [
+            "default",
+            "off",
+            "info",
+            "warning",
+            "error"
+          ],
+          "enumDescriptions": [
+            "Use the severity configured elsewhere, or the rule's built-in severity.",
+            "Do not report this diagnostic.",
+            "Report this diagnostic as information.",
+            "Report this diagnostic as a warning.",
+            "Report this diagnostic as an error."
+          ],
+          "default": "default",
+          "scope": "resource",
+          "markdownDescription": "Severity when a course element shadows a built-in element name or alias. Error by default."
         }
       }
     },
@@ -829,7 +873,8 @@
     "test:size": "node scripts/check-build-size.mjs",
     "cli": "node packages/cli/dist/cli.js",
     "check": "node packages/cli/dist/cli.js check",
-    "bundle": "npm test && vsce package"
+    "bundle": "npm test && vsce package",
+    "test:perf": "npm run compile-tests && node --expose-gc scripts/benchmark-elements.mjs"
   },
   "devDependencies": {
     "@types/json-to-pretty-yaml": "^1.2.1",

@@ -15,6 +15,7 @@ import { CourseCache, ReferenceIndexCache } from "../filewatchers";
 import { ConfigProvider } from "./config";
 import { currentText } from "./fileEdits";
 import { generateUuid, reportUuidGenerationError } from "./uuid";
+import { analysisPolicy } from "../analysisPolicy";
 
 const batchSize = 32;
 export const missingRootUuidDiagnosticCode =
@@ -41,6 +42,7 @@ export class RuleDiagnosticCollection {
   private checkAllTimer: NodeJS.Timeout | undefined;
   private referencedFiles = new Set<string>();
   private referencedFilesTimer: NodeJS.Timeout | undefined;
+  private readonly listeners: vscode.Disposable[] = [];
 
   constructor(
     private courseCache: CourseCache,
@@ -57,10 +59,22 @@ export class RuleDiagnosticCollection {
 
     // A referenced file appearing, changing, or disappearing only affects
     // the files that reference it
-    references.onChanged(({ affected }) => this.scheduleReferencedFiles(affected));
-    configs.onChanged(() => this.scheduleCheckAll());
-    courseCache.onUpdated(() => this.scheduleCheckAll());
+    this.listeners.push(
+      references.onChanged(({ affected }) => this.scheduleReferencedFiles(affected)),
+      configs.onChanged(() => this.scheduleCheckAll()),
+      courseCache.onUpdated(() => this.scheduleCheckAll()),
+    );
     this.scheduleCheckAll();
+    const policy = analysisPolicy();
+    if (policy) { this.listeners.push(policy.onChanged(({ uri }) => {
+      if (uri) {
+        this.generation.set(uri.fsPath, (this.generation.get(uri.fsPath) ?? 0) + 1);
+        void this.checkFile(uri.fsPath);
+        return;
+      }
+      this.generation.forEach((generation, file) => this.generation.set(file, generation + 1));
+      this.scheduleCheckAll();
+    })); }
   }
 
   subscriptions(): vscode.Disposable[] {
@@ -84,6 +98,15 @@ export class RuleDiagnosticCollection {
     const onQuestionsDeleted = (uri: vscode.Uri) => {
       onQuestions(uri);
       const prefix = uri.fsPath + path.sep;
+      // Directory events may be the only deletion event we receive. Invalidate
+      // checks already awaiting schemas and cancel queued descendant checks.
+      for (const [file, generation] of this.generation) {
+        if (file === uri.fsPath || file.startsWith(prefix)) {
+          this.generation.set(file, generation + 1);
+          clearTimeout(this.timers.get(file)); this.timers.delete(file);
+          this.referencedFiles.delete(file);
+        }
+      }
       for (const collection of [this.collection, this.courseCollection]) {
         collection.forEach((existing) => {
           if (
@@ -96,6 +119,7 @@ export class RuleDiagnosticCollection {
       }
     };
     return [
+      ...this.listeners,
       this.collection,
       this.courseCollection,
       watcher,
@@ -215,18 +239,27 @@ export class RuleDiagnosticCollection {
     }
     try {
       const config = this.configs.configFor(courseRoot);
+      const policy = analysisPolicy();
+      const revision = policy?.revision;
+      const documentVersion = this.openDocument(file)?.version;
       const text =
-        this.openDocument(file)?.getText() ??
+        policy ? await policy.readText(file) : this.openDocument(file)?.getText() ??
         (await fs.promises.readFile(file, "utf-8").catch(() => undefined));
       if (text === undefined || isExcluded(config, file)) {
         this.collection.delete(uri);
         return;
       }
       const schemas = this.configs.schemasFor(config);
-      const references = this.references.indexFor(uri);
-      const diagnostics = await runRules(file, text, { courseRoot, config, schemas, references });
+      const references = policy?.completeFor(courseRoot) === false ? undefined : this.references.indexFor(uri);
+      const diagnostics = await runRules(file, text, {
+        courseRoot, config, schemas, references,
+        elements: policy?.elementsEnabled(uri),
+        readText: policy ? (file) => policy.readTextSync(vscode.Uri.file(file), false) : undefined,
+        isCurrent: () => this.generation.get(file) === generation && revision === policy?.revision,
+      });
       this.configs.reportSchemaProblems(schemas);
-      if (this.generation.get(file) === generation) {
+      if (this.generation.get(file) === generation && revision === policy?.revision &&
+          documentVersion === this.openDocument(file)?.version) {
         this.collection.set(uri, toVscodeDiagnostics(text, diagnostics));
       }
     } catch (e) {

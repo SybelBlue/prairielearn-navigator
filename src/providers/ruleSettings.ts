@@ -2,6 +2,7 @@ import { RuleId } from "../core/rules/registry";
 
 /** Dedicated VS Code severity setting for every built-in rule. */
 export const vscodeRuleSettings = {
+  "element-shadows-builtin": "diagnostics.element-shadows-builtin",
   "json-syntax": "diagnostics.json-syntax",
   schema: "diagnostics.schema",
   "duplicate-question-id": "diagnostics.duplicate-question-id",

@@ -23,7 +23,7 @@ import {
   TagInfo,
 } from "../core/tags";
 import { CourseCache, ReferenceIndexCache } from "../filewatchers";
-import { addFileEdits, currentText, fileRange } from "./fileEdits";
+import { addFileEdits, automaticText, currentText, fileRange } from "./fileEdits";
 
 function escapeMarkdown(text: string): string {
   return text.replace(/[\\`*_{}[\]()#+\-.!|<>&]/g, (c) => `\\${c}`);
@@ -94,7 +94,7 @@ export class TagProvider implements vscode.HoverProvider, vscode.DefinitionProvi
       return undefined;
     }
     const infoCourse = path.join(courseRoot, courseFiles.course);
-    const infoText = currentText(infoCourse);
+    const infoText = automaticText(infoCourse);
     const defined: CourseTag | undefined = infoText === undefined
       ? undefined
       : courseTags(parseJsonDoc(infoText)).find((t) => t.name === tag.name);
@@ -178,7 +178,7 @@ export class AssessmentSetProvider implements vscode.HoverProvider, vscode.Defin
       return undefined;
     }
     const infoCourse = path.join(courseRoot, courseFiles.course);
-    const infoText = currentText(infoCourse);
+    const infoText = automaticText(infoCourse);
     const defined = infoText === undefined
       ? undefined
       : courseAssessmentSets(parseJsonDoc(infoText)).find((s) => s.name === set.name);
@@ -241,7 +241,7 @@ export class CourseNameProvider implements vscode.RenameProvider, vscode.Referen
    * The tag or set name at `position`, with the offsets of its string
    * including quotes, and whether infoCourse.json defines it.
    */
-  private nameAtPosition(document: vscode.TextDocument, position: vscode.Position) {
+  private nameAtPosition(document: vscode.TextDocument, position: vscode.Position, readText = automaticText) {
     const courseRoot = this.courseCache.getCourseIdFor(document.uri);
     if (!courseRoot) {
       return undefined;
@@ -251,7 +251,7 @@ export class CourseNameProvider implements vscode.RenameProvider, vscode.Referen
     if (!found) {
       return undefined;
     }
-    const infoText = found.definition ? text : currentText(path.join(courseRoot, courseFiles.course));
+    const infoText = found.definition ? text : readText(path.join(courseRoot, courseFiles.course));
     const defined = found.definition ||
       (infoText !== undefined && found.kind.definitions(parseJsonDoc(infoText)).some((d) => d.name === found.name));
     return { courseRoot, ...found, defined };
@@ -259,7 +259,7 @@ export class CourseNameProvider implements vscode.RenameProvider, vscode.Referen
 
   /** The name at `position`. Throws when infoCourse.json doesn't define it. */
   private renameable(document: vscode.TextDocument, position: vscode.Position) {
-    const found = this.nameAtPosition(document, position);
+    const found = this.nameAtPosition(document, position, currentText);
     if (found && !found.defined) {
       throw new Error(`Only ${found.kind.noun}s defined in ${courseFiles.course} can be renamed`);
     }
@@ -267,8 +267,8 @@ export class CourseNameProvider implements vscode.RenameProvider, vscode.Referen
   }
 
   /** Index of the course at `courseRoot`, and its unsaved files the index may not have caught up with. */
-  private async indexed(document: vscode.TextDocument, courseRoot: string) {
-    const index = await this.references.whenIndexed(document.uri);
+  private async indexed(document: vscode.TextDocument, courseRoot: string, full = false) {
+    const index = await this.references.whenIndexed(document.uri, full);
     const dirty = vscode.workspace.textDocuments
       .filter((doc) => doc.isDirty && doc.uri.fsPath.startsWith(courseRoot + path.sep))
       .map((doc) => doc.uri.fsPath);
@@ -296,7 +296,7 @@ export class CourseNameProvider implements vscode.RenameProvider, vscode.Referen
     if (!found) {
       return undefined;
     }
-    const { index, dirty } = await this.indexed(document, found.courseRoot);
+    const { index, dirty } = await this.indexed(document, found.courseRoot, true);
     if (!index) {
       throw new Error(`Could not index the course at ${found.courseRoot}`);
     }
@@ -318,7 +318,7 @@ export class CourseNameProvider implements vscode.RenameProvider, vscode.Referen
     if (!index) {
       return [];
     }
-    const { definitions, uses } = findCourseNameReferences(found.kind, index, found.name, currentText, dirty);
+    const { definitions, uses } = findCourseNameReferences(found.kind, index, found.name, automaticText, dirty);
     return [...(context.includeDeclaration ? definitions : []), ...uses].map(
       (o) => new vscode.Location(vscode.Uri.file(o.file), fileRange(o))
     );

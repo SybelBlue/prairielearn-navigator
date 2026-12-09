@@ -1,13 +1,15 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { courseFiles, courseRelativePath, matchesGlob } from "./courseFiles";
-import { offsetToPosition } from "./diagnostic";
+import { courseFiles, courseRelativePath, matchesGlob, questionHtml } from "./courseFiles";
+import { positionLookup } from "./diagnostic";
+import { ElementDefinition, ElementUse, elementDefinition, isElementSpec } from "./elements.js";
 import { parseJsonDoc } from "./json";
 import { IsoDate } from "./plVersion.js";
-import { FileRef, findFileRefs, holdsReferences, sourceOf } from "./references/extract.js";
+import { FileRef, findFileRefs, holdsReferences, htmlOf, sourceOf } from "./references/extract.js";
 import { refSpecs } from "./references/specs";
 import { courseAssessmentSets } from "./assessmentSets";
 import { courseTags } from "./tags";
+import { scanHtmlAsync } from "./html.js";
 
 /** One place a course file references a target. */
 export interface Use {
@@ -39,15 +41,24 @@ export class ReferenceIndex {
   private filesByTarget = new Map<string, Set<string>>();
   /** How many targets lie under each directory, to answer directory events quickly. */
   private targetsUnder = new Map<string, number>();
+  private sourcesUnder = new Map<string, number>();
+  private sourcesInDirectory = new Map<string, number>();
+  private definitions = new Map<string, ElementDefinition>();
+  private elementUsesByFile = new Map<string, { names: string[]; positions: Uint32Array }>();
+  private elementUsesByName = new Map<string, { name: string; files: Set<string>; count: number }>();
+  readonly skippedFiles = new Set<string>();
+  get complete(): boolean { return this.skippedFiles.size === 0; }
 
   constructor(
     readonly courseRoot: string,
-    private plDate: IsoDate
+    private plDate: IsoDate,
+    private readonly elements = true,
   ) {}
 
   /** Whether `file` can hold references at all. */
   holdsReferences(file: string): boolean {
-    return holdsReferences(courseRelativePath(this.courseRoot, file));
+    const rel = courseRelativePath(this.courseRoot, file);
+    return this.elements ? holdsReferences(rel) : refSpecs.some((spec) => !isElementSpec(spec) && matchesGlob(rel, spec.files));
   }
 
   /** Whether the index reads `file`: it holds references or is infoCourse.json. */
@@ -61,7 +72,20 @@ export class ReferenceIndex {
 
   /** Re-reads the references in `file` from `text`. */
   update(file: string, text: string) {
+    this.updateSource(file, sourceOf(text));
+  }
+
+  /** Large HTML tokenization yields; the final graph replacement is atomic. */
+  async updateAsync(file: string, text: string, isCurrent = () => true): Promise<void> {
+    const tags = this.elements && matchesGlob(courseRelativePath(this.courseRoot, file), questionHtml)
+      ? await scanHtmlAsync(text, false, isCurrent) : undefined;
+    if (isCurrent()) { this.updateSource(file, sourceOf(text, tags)); }
+  }
+
+  private updateSource(file: string, source: ReturnType<typeof sourceOf>) {
+    const text = source.text;
     this.remove(file);
+    this.skippedFiles.delete(file);
     if (this.isCourseInfo(file)) {
       const doc = parseJsonDoc(text);
       this.definedNames = {
@@ -70,13 +94,35 @@ export class ReferenceIndex {
       };
       return;
     }
-    const source = sourceOf(text);
     const relPath = courseRelativePath(this.courseRoot, file);
+    const positionAt = positionLookup(text);
+    if (this.elements) {
+      const definition = elementDefinition(this.courseRoot, file, text, relPath);
+      if (definition) { this.definitions.set(file, definition); }
+      if (matchesGlob(relPath, questionHtml)) {
+        const tags = htmlOf(source);
+        const names: string[] = [];
+        const positions = new Uint32Array(tags.length * 3);
+        for (let i = 0; i < tags.length; i++) {
+          const tag = tags[i];
+          let entry = this.elementUsesByName.get(tag.name);
+          if (!entry) { this.elementUsesByName.set(tag.name, entry = { name: tag.name, files: new Set(), count: 0 }); }
+          entry.files.add(file); entry.count++;
+          names.push(entry.name); // Intern names across all documents.
+          const position = positionAt(tag.nameStart);
+          positions[i * 3] = tag.nameStart;
+          positions[i * 3 + 1] = position.line;
+          positions[i * 3 + 2] = position.column;
+        }
+        this.elementUsesByFile.set(file, { names, positions });
+      }
+    }
     const refs = findFileRefs(
       source,
       relPath,
       this.plDate,
-      { courseRoot: this.courseRoot, fileDir: path.dirname(file) }
+      { courseRoot: this.courseRoot, fileDir: path.dirname(file) },
+      (spec) => this.elements || !isElementSpec(spec),
     );
     const names = usedNames(relPath, () => source.doc.value);
     if (names) {
@@ -87,10 +133,11 @@ export class ReferenceIndex {
       .map((ref) => ({
         file,
         ref,
-        start: offsetToPosition(text, ref.startOffset),
-        end: offsetToPosition(text, ref.endOffset),
+        start: positionAt(ref.startOffset),
+        end: positionAt(ref.endOffset),
       }));
     this.usesByFile.set(file, uses);
+    this.countSource(file, 1);
     for (const use of uses) {
       const target = use.ref.target!;
       let files = this.filesByTarget.get(target);
@@ -103,6 +150,14 @@ export class ReferenceIndex {
   }
 
   remove(file: string) {
+    this.definitions.delete(file);
+    this.skippedFiles.delete(file);
+    for (const name of this.elementUsesByFile.get(file)?.names ?? []) {
+      const entry = this.elementUsesByName.get(name)!;
+      entry.count--; entry.files.delete(file);
+      if (!entry.count) { this.elementUsesByName.delete(name); }
+    }
+    this.elementUsesByFile.delete(file);
     if (this.isCourseInfo(file)) {
       this.definedNames = noNames();
       return;
@@ -115,13 +170,69 @@ export class ReferenceIndex {
         this.countUnder(use.ref.target!, -1);
       }
     }
-    this.usesByFile.delete(file);
+    if (this.usesByFile.delete(file)) { this.countSource(file, -1); }
     this.namesByFile.delete(file);
   }
 
   /** Every file holding references. */
   files(): string[] {
     return [...this.usesByFile.keys()];
+  }
+
+  /** Avoid a course scan for ordinary asset events; directory deletion is rare. */
+  filesUnder(directory: string): string[] {
+    return this.sourcesUnder.has(directory) ? this.files().filter((file) => file.startsWith(directory + path.sep)) : [];
+  }
+
+  private countSource(file: string, delta: number) {
+    const parent = path.dirname(file);
+    const previous = this.sourcesInDirectory.get(parent) ?? 0;
+    const direct = previous + delta;
+    if (direct) { this.sourcesInDirectory.set(parent, direct); } else { this.sourcesInDirectory.delete(parent); }
+    if (previous > 0 && direct > 0) { return; }
+    // Ancestors count source directories, rather than every file in them.
+    const change = direct > 0 ? 1 : -1;
+    for (let dir = parent; ; dir = path.dirname(dir)) {
+      const count = (this.sourcesUnder.get(dir) ?? 0) + change;
+      if (count) { this.sourcesUnder.set(dir, count); } else { this.sourcesUnder.delete(dir); }
+      if (dir === this.courseRoot || path.dirname(dir) === dir) { break; }
+    }
+  }
+
+  elementDefinitions(): ElementDefinition[] { return [...this.definitions.values()]; }
+
+  elementDefinition(name: string): ElementDefinition | undefined {
+    return this.definitions.get(path.join(this.courseRoot, "elements", name, "info.json"));
+  }
+
+  elementForFile(file: string): ElementDefinition | undefined {
+    return this.definitions.get(file) ?? [...this.definitions.values()].find((d) => d.controller === file);
+  }
+
+  elementUsesIn(file: string): ElementUse[] { return this.elementOccurrences(file); }
+
+  elementUsageCount(name: string): { uses: number; questions: number } {
+    const entry = this.elementUsesByName.get(name);
+    return { uses: entry?.count ?? 0, questions: entry?.files.size ?? 0 };
+  }
+
+  private elementOccurrences(file: string, name?: string): ElementUse[] {
+    const snapshot = this.elementUsesByFile.get(file);
+    if (!snapshot) { return []; }
+    const out: ElementUse[] = [];
+    for (let i = 0; i < snapshot.names.length; i++) {
+      const key = snapshot.names[i];
+      if (name !== undefined && key !== name) { continue; }
+      const [offset, line, column] = snapshot.positions.subarray(i * 3, i * 3 + 3);
+      out.push({ file, name: key, startOffset: offset, endOffset: offset + key.length,
+        start: { line, column }, end: { line, column: column + key.length } });
+    }
+    return out;
+  }
+
+  elementUsesOf(name: string): ElementUse[] {
+    return [...(this.elementUsesByName.get(name)?.files ?? [])].flatMap((file) => this.elementOccurrences(file, name))
+      .sort((a, b) => a.file.localeCompare(b.file) || a.startOffset - b.startOffset);
   }
 
   /** Tags and assessment sets `file` uses, if it is a question or assessment. */
@@ -235,10 +346,9 @@ function usedNames(relPath: string, value: () => unknown): UsedNames | undefined
   };
 }
 
-/** Files the index reads: every file that can hold references, and infoCourse.json. */
-function indexedFiles(courseRoot: string): string[] {
-  const globs = [...new Set([...refSpecs.map((s) => s.files), courseFiles.course])];
-  return fs.globSync(globs, { cwd: courseRoot }).map((rel) => path.join(courseRoot, rel));
+/** Input glob patterns, including infoCourse.json and omitting element inputs when disabled. */
+function referenceInputGlobs(elements = true): string[] {
+  return [...new Set([...refSpecs.filter((s) => elements || !isElementSpec(s)).map((s) => s.files), courseFiles.course])];
 }
 
 /**
@@ -260,7 +370,8 @@ function covers(use: Use, dir: string, target: string): boolean {
 /** Indexes every reference-holding file in a course from disk. */
 export function indexCourse(courseRoot: string, plDate: IsoDate): ReferenceIndex {
   const index = new ReferenceIndex(courseRoot, plDate);
-  for (const file of indexedFiles(courseRoot)) {
+  for (const rel of fs.globSync(referenceInputGlobs(), { cwd: courseRoot })) {
+    const file = path.join(courseRoot, rel);
     index.update(file, fs.readFileSync(file, "utf-8"));
   }
   return index;
@@ -273,20 +384,35 @@ export function indexCourse(courseRoot: string, plDate: IsoDate): ReferenceIndex
 export async function indexCourseAsync(
   courseRoot: string,
   plDate: IsoDate,
-  batchSize = 64
+  batchSize = 64,
+  options: { elements?: boolean; readText?: (file: string) => Promise<string | undefined>; isCurrent?: () => boolean } = {},
 ): Promise<ReferenceIndex> {
-  const index = new ReferenceIndex(courseRoot, plDate);
-  const files = indexedFiles(courseRoot); // a directory walk; reading is the slow part
+  const index = new ReferenceIndex(courseRoot, plDate, options.elements);
+  const globs = referenceInputGlobs(options.elements);
+  const files: string[] = [];
+  for await (const rel of fs.promises.glob(globs, { cwd: courseRoot })) {
+    if (options.isCurrent?.() === false) { return index; }
+    files.push(path.join(courseRoot, rel));
+  }
   for (let i = 0; i < files.length; i += batchSize) {
+    if (options.isCurrent?.() === false) { return index; }
     const batch = files.slice(i, i + batchSize);
     const texts = await Promise.all(
-      batch.map((f) => fs.promises.readFile(f, "utf-8").catch(() => undefined))
+      batch.map((f) => options.readText ? options.readText(f) : fs.promises.readFile(f, "utf-8").catch(() => undefined))
     );
-    batch.forEach((file, j) => {
+    let sliceStart = performance.now();
+    for (let j = 0; j < batch.length; j++) {
+      const file = batch[j];
       if (texts[j] !== undefined) {
-        index.update(file, texts[j]);
+        await index.updateAsync(file, texts[j]!, options.isCurrent);
+      } else if (fs.existsSync(file)) {
+        index.skippedFiles.add(file);
       }
-    });
+      if (performance.now() - sliceStart >= 8) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        sliceStart = performance.now();
+      }
+    }
   }
   return index;
 }

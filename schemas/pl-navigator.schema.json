@@ -44,7 +44,8 @@
           "pl-rich-text-editor-file-exist",
           "pl-excalidraw-file-exist",
           "pl-xss-safe-file-exist",
-          "pl-template-file-exist"
+          "pl-template-file-exist",
+          "element-shadows-builtin"
         ]
       },
       "additionalProperties": {
@@ -119,7 +120,8 @@
               "pl-rich-text-editor-file-exist",
               "pl-excalidraw-file-exist",
               "pl-xss-safe-file-exist",
-              "pl-template-file-exist"
+              "pl-template-file-exist",
+              "element-shadows-builtin"
             ]
           },
           "identifier": {

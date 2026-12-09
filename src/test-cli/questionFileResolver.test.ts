@@ -2,7 +2,7 @@ import * as assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, test } from "vitest";
+import { afterEach, test, vi } from "vitest";
 import {
   createQuestionFileResolver,
   type QuestionFileDescriptor,
@@ -11,9 +11,66 @@ import {
 const cleanup: string[] = [];
 
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const directory of cleanup.splice(0)) {
     fs.rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test("resolver shares reads within a pass and releases source text and listings afterward", async () => {
+  const root = fixture();
+  for (const qid of ["a", "b"]) { question(root, qid, { info: {}, html: "<shared-el/>" }); }
+  write(root, "elements/shared-el/info.json", '{"controller":"main.py"}');
+  write(root, "elements/shared-el/main.py", "pass");
+  const resolver = createQuestionFileResolver({ courseRoot: root, questions: descriptors("a", "b") });
+  const internals = resolver as unknown as { reads: Map<unknown, unknown>; listings: Map<unknown, unknown>; bundles: Map<unknown, unknown> };
+  const read = vi.spyOn(fs.promises, "readFile");
+  const initial = await resolver.resolveAll();
+  assert.ok(initial.get("a")?.files.some((file) => file.path === "elements/shared-el/main.py"));
+  assert.equal(read.mock.calls.filter(([file]) => file === path.join(root, "elements/shared-el/info.json")).length, 1);
+  assert.deepEqual([internals.reads.size, internals.listings.size, internals.bundles.size], [0, 0, 0]);
+  write(root, "elements/shared-el/main.py", "changed");
+  const updated = await resolver.update(["elements/shared-el/main.py"]);
+  assert.deepEqual(updated.affectedQids, ["a", "b"]);
+  assert.equal(read.mock.calls.filter(([file]) => file === path.join(root, "elements/shared-el/info.json")).length, 2);
+  assert.deepEqual([internals.reads.size, internals.listings.size, internals.bundles.size], [0, 0, 0]);
+});
+
+test("resolver releases temporary caches even when a worker fails", async () => {
+  const root = fixture();
+  question(root, "q", { info: {}, html: "<shared-el/>" });
+  write(root, "elements/shared-el/info.json", "{}");
+  const resolver = createQuestionFileResolver({ courseRoot: root, questions: descriptors("q") });
+  const internals = resolver as unknown as { reads: Map<unknown, unknown>; listings: Map<unknown, unknown>; bundles: Map<unknown, unknown>; addDependent: () => void };
+  vi.spyOn(internals, "addDependent").mockImplementationOnce(() => { throw new Error("Worker failure"); });
+  await assert.rejects(resolver.resolveAll(), /Worker failure/);
+  assert.deepEqual([internals.reads.size, internals.listings.size, internals.bundles.size], [0, 0, 0]);
+});
+
+test("local question contents are not retained across the batch while templates stay shared", async () => {
+  const root = fixture();
+  question(root, "base", { info: {}, html: "base".repeat(16_000) });
+  const qids = Array.from({ length: 128 }, (_, i) => `q${i}`);
+  for (const qid of qids) { question(root, qid, { info: { template: "base" }, html: "local".repeat(1024), files: { "nested/file.txt": "data" } }); }
+  const resolver = createQuestionFileResolver({ courseRoot: root, questions: descriptors("base", ...qids) });
+  const internals = resolver as unknown as {
+    reads: Map<string, unknown>; listings: Map<string, unknown>; resolveQuestion(qid: string): Promise<unknown>;
+  };
+  const resolve = internals.resolveQuestion.bind(resolver);
+  vi.spyOn(internals, "resolveQuestion").mockImplementation(async (qid) => {
+    const result = await resolve(qid);
+    for (const file of [...internals.reads.keys(), ...internals.listings.keys()]) {
+      const relative = path.relative(path.join(root, "questions"), file);
+      assert.ok(relative === "base" || relative.startsWith(`base${path.sep}`), `retained local input: ${file}`);
+    }
+    return result;
+  });
+  const read = vi.spyOn(fs.promises, "readFile");
+  const results = await resolver.resolveAll();
+  assert.equal(results.size, 129);
+  assert.ok(results.get("q127")?.files.some((file) => file.path === "questions/base/question.html"));
+  const sharedReads = read.mock.calls.filter(([file]) => file === path.join(root, "questions/base/question.html")).length;
+  assert.ok(sharedReads >= 1 && sharedReads <= 2, `${sharedReads} reads of the shared template`);
 });
 
 test("resolves local, inherited, file, and directory dependencies with partial diagnostics", async () => {

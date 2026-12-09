@@ -117,7 +117,8 @@ function existsAs(target: string, kind: Exclude<TargetKind, "question">): boolea
 /** A missing or incomplete question directory, or undefined if it is fine. */
 function questionProblem(
   ref: FileRef & { target: string },
-  courseRoot: string
+  courseRoot: string,
+  readText?: (file: string) => string | undefined,
 ): Omit<Diagnostic, "startOffset" | "endOffset" | "severity"> | undefined {
   const paths = questionFilePathsFromId({ courseId: courseRoot, localId: ref.value });
   const existing = paths.strict();
@@ -134,7 +135,9 @@ function questionProblem(
     };
   }
   if (!existing.questionHtml) {
-    const info = parseJsonc(fs.readFileSync(existing.infoJson, "utf8")) as
+    const text = readText ? readText(existing.infoJson) : fs.readFileSync(existing.infoJson, "utf8");
+    if (text === undefined) { return; }
+    const info = parseJsonc(text) as
       | { options?: { text?: unknown } }
       | undefined;
     if (typeof info?.options?.text !== "string") {
@@ -160,7 +163,7 @@ export function referencesExist(rule: string): RuleImpl {
       if (ref.target === null) {
         diagnostics.push({ ...range, message: ref.problem ?? `invalid path "${ref.value}"`, severity: "error" });
       } else if (ref.spec.target === "question") {
-        const problem = questionProblem(ref as FileRef & { target: string }, ctx.courseRoot);
+        const problem = questionProblem(ref as FileRef & { target: string }, ctx.courseRoot, ctx.readText);
         if (problem) {
           diagnostics.push({ ...range, ...problem, severity });
         }
@@ -214,6 +217,17 @@ export const unusedQuestion: RuleImpl = ({ references, filePath, courseRoot, doc
     severity: "info",
     identifier: localId,
   }];
+};
+
+/** Navigator policy: PL permits course elements to override built-ins. */
+export const elementShadowsBuiltin: RuleImpl = async ({ filePath, schemas, plVersion }) => {
+  const name = path.basename(path.dirname(filePath));
+  const builtin = (await schemas.getElements(plVersion))?.get(name);
+  return builtin ? [{
+    startOffset: 0, endOffset: 1, severity: "error",
+    identifier: name,
+    message: `course element "${name}" shadows built-in element "${builtin.name}"`,
+  }] : [];
 };
 
 /**

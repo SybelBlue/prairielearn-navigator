@@ -21,6 +21,8 @@ export interface RuleContext {
    * rules report nothing without it.
    */
   references?: ReferenceIndex;
+  /** Editor text for referenced inputs; undefined means analysis was paused. */
+  readText?: (file: string) => string | undefined;
 }
 
 export type RuleImpl = (ctx: RuleContext) => Diagnostic[] | Promise<Diagnostic[]>;

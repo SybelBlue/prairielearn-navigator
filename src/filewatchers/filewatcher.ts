@@ -83,7 +83,8 @@ export class FileWatcher {
     }, 10);
   }
 
-  private async refresh(): Promise<void> {
+  /** Reconcile membership with disk, retaining file events received meanwhile. */
+  public async refresh(): Promise<void> {
     if (this.refreshPromise) {
       this.refreshAgain = true;
       return this.refreshPromise;

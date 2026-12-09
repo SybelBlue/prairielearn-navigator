@@ -41,6 +41,11 @@ import {
 import { DebugView } from "./debugView";
 import { QuestionSourceSwitcher } from "./questionSourceSwitcher";
 import { debounceMsForExtensionMode } from "./timing";
+import { AnalysisPolicy } from "./analysisPolicy";
+import { ElementProvider } from "./providers/elements";
+import { isExcluded } from "./core/config";
+import { courseRelativePath } from "./core/courseFiles";
+import { isCheckable } from "./core/rules/run";
 
 // This method is called when your extension is activated
 // Your extension is activated the very first time the command is executed
@@ -62,10 +67,19 @@ export function activate(context: vscode.ExtensionContext) {
   // setup caches
   const debounceMs = debounceMsForExtensionMode(context.extensionMode);
   const courseCache = new CourseCache();
+  const policy = new AnalysisPolicy((uri) => {
+    const root = courseCache.getCourseIdFor(uri);
+    return !!root && isCheckable(courseRelativePath(root, uri.fsPath));
+  });
+  const guard = <T extends object>(provider: T): T => policy.guard(provider);
   const instanceCache = new CourseInstanceCache(courseCache);
   const questionCache = new QuestionCache(courseCache);
   const questionSourceSwitcher = new QuestionSourceSwitcher(questionCache);
   const configProvider = new ConfigProvider(context);
+  policy.setExcludes((uri) => {
+    const root = courseCache.getCourseIdFor(uri);
+    return !root || isExcluded(configProvider.configFor(root), uri.fsPath);
+  });
   const referenceIndex = new ReferenceIndexCache(
     courseCache,
     configProvider,
@@ -80,8 +94,9 @@ export function activate(context: vscode.ExtensionContext) {
     configProvider,
     referenceIndex,
   );
+  const elementProvider = new ElementProvider(courseCache, configProvider, referenceIndex);
 
-  if (context.extensionMode !== vscode.ExtensionMode.Test) {
+  if (context.extensionMode === vscode.ExtensionMode.Development) {
     new DebugView(courseCache, instanceCache, assessmentCache, questionCache);
   }
   courseCache.onUpdated((ids) =>
@@ -129,6 +144,9 @@ export function activate(context: vscode.ExtensionContext) {
   context.subscriptions.push(
     // Shared Utilities
     courseCache,
+    policy,
+    elementProvider,
+    fileReferenceProvider,
     instanceCache,
     questionCache,
     questionSourceSwitcher,
@@ -206,50 +224,55 @@ export function activate(context: vscode.ExtensionContext) {
     // Jump-to-File and Uses Providers
     vscode.languages.registerDefinitionProvider(
       fileReferenceSelector,
-      fileReferenceProvider,
+      guard(fileReferenceProvider),
     ),
     vscode.languages.registerDocumentLinkProvider(
       fileReferenceSelector,
-      fileReferenceProvider,
+      guard(fileReferenceProvider),
     ),
     vscode.languages.registerReferenceProvider(
       anyFileSelector,
-      fileReferenceProvider,
+      guard(fileReferenceProvider),
     ),
     vscode.languages.registerCodeLensProvider(
       anyFileSelector,
-      fileReferenceProvider,
+      guard(fileReferenceProvider),
     ),
 
     // Tag hover and jump to infoCourse.json
-    vscode.languages.registerHoverProvider(infoQuestionPatterns, tagProvider),
-    vscode.languages.registerDefinitionProvider(infoQuestionPatterns, tagProvider),
+    vscode.languages.registerHoverProvider(infoQuestionPatterns, guard(tagProvider)),
+    vscode.languages.registerDefinitionProvider(infoQuestionPatterns, guard(tagProvider)),
     // Assessment set hover and jump to infoCourse.json
-    vscode.languages.registerHoverProvider(infoAssessmentPatterns, assessmentSetProvider),
-    vscode.languages.registerDefinitionProvider(infoAssessmentPatterns, assessmentSetProvider),
+    vscode.languages.registerHoverProvider(infoAssessmentPatterns, guard(assessmentSetProvider)),
+    vscode.languages.registerDefinitionProvider(infoAssessmentPatterns, guard(assessmentSetProvider)),
     // Rename and find references of a defined tag or assessment set across the course
     vscode.languages.registerRenameProvider(courseNamePatterns, courseNameProvider),
-    vscode.languages.registerReferenceProvider(courseNamePatterns, courseNameProvider),
+    vscode.languages.registerReferenceProvider(courseNamePatterns, guard(courseNameProvider)),
+    vscode.languages.registerDefinitionProvider({ pattern: "**/questions/**/question.html" }, guard(elementProvider)),
+    vscode.languages.registerDocumentLinkProvider({ pattern: "**/questions/**/question.html" }, guard(elementProvider)),
+    vscode.languages.registerHoverProvider({ pattern: "**/questions/**/question.html" }, guard(elementProvider)),
+    vscode.languages.registerReferenceProvider(anyFileSelector, guard(elementProvider)),
+    vscode.languages.registerCodeLensProvider(anyFileSelector, guard(elementProvider)),
 
     // IntelliSense Completion Providers
     vscode.languages.registerCompletionItemProvider(
       infoAssessmentPatterns,
-      new AssessmentCompletionItemProvider(questionCache),
+      guard(new AssessmentCompletionItemProvider(questionCache)),
       `"`,
     ),
     vscode.languages.registerCompletionItemProvider(
       infoAssessmentPatterns,
-      new AssessmentSetCompletionItemProvider(courseCache),
+      guard(new AssessmentSetCompletionItemProvider(courseCache)),
       `"`,
     ),
     vscode.languages.registerCompletionItemProvider(
       infoQuestionPatterns,
-      new QuestionCompletionItemProvider(questionCache),
+      guard(new QuestionCompletionItemProvider(questionCache)),
       `"`,
     ),
     vscode.languages.registerCompletionItemProvider(
       infoFilePatterns,
-      new UuidCompletionItemProvider(),
+      guard(new UuidCompletionItemProvider()),
       `"`,
     ),
     vscode.window.onDidChangeTextEditorSelection((event) => {
@@ -259,6 +282,7 @@ export function activate(context: vscode.ExtensionContext) {
         selection?.isEmpty &&
         vscode.languages.match(infoFilePatterns, event.textEditor.document) >
           0 &&
+        policy.allowDocument(event.textEditor.document, false) &&
         isEmptyUuidValue(event.textEditor.document, selection.active)
       ) {
         void vscode.commands.executeCommand("editor.action.triggerSuggest");
@@ -268,7 +292,7 @@ export function activate(context: vscode.ExtensionContext) {
     // CodeLens Providers
     vscode.languages.registerCodeLensProvider(
       infoAssessmentPatterns,
-      new AssessmentQuestionIdCodeLensProvider(courseCache, assessmentCache),
+      guard(new AssessmentQuestionIdCodeLensProvider(courseCache, assessmentCache)),
     ),
     vscode.languages.registerCodeLensProvider(
       [
@@ -276,32 +300,32 @@ export function activate(context: vscode.ExtensionContext) {
         { pattern: "**/questions/**/question.html" },
         { pattern: "**/questions/**/server.py" },
       ],
-      new QuestionHeaderCodeLensProvider(courseCache, assessmentCache),
+      guard(new QuestionHeaderCodeLensProvider(courseCache, assessmentCache)),
     ),
     vscode.languages.registerCodeLensProvider(
       { pattern: "**/infoCourse.json" },
-      new CourseHeaderCodeLensProvider(courseCache, instanceCache),
+      guard(new CourseHeaderCodeLensProvider(courseCache, instanceCache)),
     ),
     vscode.languages.registerCodeLensProvider(
       { pattern: "**/infoCourseInstance.json" },
-      new CourseInstanceHeaderCodeLensProvider(
+      guard(new CourseInstanceHeaderCodeLensProvider(
         courseCache,
         instanceCache,
         assessmentCache,
-      ),
+      )),
     ),
 
     // Code Action Providers
     vscode.languages.registerCodeActionsProvider(
       "json",
-      new MissingFileQuickFixProvider(),
+      guard(new MissingFileQuickFixProvider()),
       {
         providedCodeActionKinds: [vscode.CodeActionKind.QuickFix],
       },
     ),
     vscode.languages.registerCodeActionsProvider(
       anyFileSelector,
-      new DiagnosticQuickFixProvider(courseCache),
+      guard(new DiagnosticQuickFixProvider(courseCache)),
       {
         providedCodeActionKinds: [vscode.CodeActionKind.QuickFix],
       },

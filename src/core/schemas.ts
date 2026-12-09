@@ -18,6 +18,7 @@ const schemaDirs = [
   "schemas/schemas",
 ];
 const schemaCacheDirectory = /^(?:[0-9a-f]{40}|master-\d{4}-\d{2}-\d{2})$/;
+const retryDelayMs = 5 * 60_000;
 
 /** Removes the files Navigator owns without disturbing other cache contents. */
 export function clearSchemaCache(cacheDir: string) {
@@ -31,7 +32,7 @@ export function clearSchemaCache(cacheDir: string) {
     throw e;
   }
   for (const entry of entries) {
-    if (entry === "refs.json" || schemaCacheDirectory.test(entry)) {
+    if (entry === "refs.json" || entry === "element-metadata" || schemaCacheDirectory.test(entry)) {
       fs.rmSync(path.join(cacheDir, entry), { recursive: true, force: true });
     }
   }
@@ -51,6 +52,9 @@ export interface LoadedSchema {
   validate: ValidateFunction;
   label: string;
 }
+
+interface BuiltinElement { name: string; docs: string }
+export type BuiltinElements = ReadonlyMap<string, BuiltinElement>;
 
 type Fetch = (url: string, init?: { headers?: Record<string, string> }) =>
   Promise<{ ok: boolean; status: number; text(): Promise<string>; json(): Promise<unknown> }>;
@@ -75,6 +79,9 @@ export class SchemaStore {
   private readonly fetch: Fetch;
   private readonly loading = new Map<string, Promise<LoadedSchema | undefined>>();
   private readonly resolving = new Map<PlVersion, Promise<ResolvedVersion | undefined>>();
+  private readonly elements = new Map<PlVersion, Promise<BuiltinElements | undefined>>();
+  private readonly elementRetryAt = new Map<PlVersion, number>();
+  private readonly resolutionRetryAt = new Map<PlVersion, number>();
 
   constructor(private readonly options: SchemaStoreOptions) {
     this.fetch = options.fetch ?? (globalThis.fetch as Fetch);
@@ -82,6 +89,109 @@ export class SchemaStore {
 
   get cacheDir(): string {
     return this.options.cacheDir;
+  }
+
+  getElements(version: PlVersion): Promise<BuiltinElements | undefined> {
+    const retryAt = this.elementRetryAt.get(version);
+    if (retryAt !== undefined && Date.now() >= retryAt) {
+      this.elements.delete(version); this.elementRetryAt.delete(version);
+    }
+    let pending = this.elements.get(version);
+    if (!pending) {
+      pending = this.loadElements(version).then((result) => {
+        if (!result?.complete && this.elements.get(version) === pending) {
+          this.elementRetryAt.set(version, this.resolutionRetryAt.get(version) ?? Date.now() + retryDelayMs);
+        }
+        return result?.catalog;
+      });
+      this.elements.set(version, pending);
+    }
+    return pending;
+  }
+
+  private async loadElements(version: PlVersion): Promise<{ catalog: BuiltinElements; complete: boolean } | undefined> {
+    try {
+      const resolved = await this.resolve(version);
+      if (!resolved) { return; }
+      const file = path.join(this.options.cacheDir, resolved.key, "elements.json");
+      if (fs.existsSync(file)) {
+        const entries: unknown = JSON.parse(await fs.promises.readFile(file, "utf8"));
+        if (!Array.isArray(entries) || !entries.every((entry) =>
+          Array.isArray(entry) && typeof entry[0] === "string" &&
+          typeof entry[1]?.name === "string" && typeof entry[1]?.docs === "string"
+        )) { throw new Error("invalid cached element catalog"); }
+        return { catalog: new Map(entries), complete: true };
+      }
+      const headers: Record<string, string> = { accept: "application/vnd.github+json" };
+      if (this.options.githubToken) { headers.authorization = `Bearer ${this.options.githubToken}`; }
+      const listing = async (dir: string): Promise<{ name: string; sha: string; type: string }[] | undefined> => {
+        const response = await this.fetch(`https://api.github.com/repos/${repo}/contents/${dir}?ref=${resolved.ref}`, { headers });
+        if (response.status === 404) { return; }
+        if (!response.ok) { throw new Error(`GitHub returned HTTP ${response.status}`); }
+        const result = await response.json();
+        if (!Array.isArray(result)) { throw new Error("invalid element directory listing"); }
+        return result;
+      };
+      let directory = "apps/prairielearn/elements";
+      let entries = await listing(directory);
+      if (!entries) { directory = "elements"; entries = await listing(directory); }
+      if (!entries) { throw new Error("built-in element directory not found"); }
+      let complete = true;
+      const docs = await listing("docs/elements").catch((error) => {
+        complete = false;
+        this.problems.add(`could not load element documentation listing for PL ${version}: ${error}`);
+        return []; // Keep canonical names and link to the documentation index.
+      });
+      const pages = new Set(docs?.filter((e) => e.type === "file").map((e) => e.name));
+      const out = new Map<string, BuiltinElement>();
+      const directories = entries.filter((entry) => entry.type === "dir" && /^[\w-]+$/.test(entry.name) && /^[0-9a-f]{40}$/.test(entry.sha));
+      for (let i = 0; i < directories.length; i += 4) {
+        await Promise.all(directories.slice(i, i + 4).map(async ({ name, sha }) => {
+          try {
+            const metadataFile = path.join(this.options.cacheDir, "element-metadata", `${sha}.json`);
+            let info: { additionalNames?: unknown };
+            if (fs.existsSync(metadataFile)) {
+              info = JSON.parse(await fs.promises.readFile(metadataFile, "utf8"));
+            } else {
+              const response = await this.fetch(`https://raw.githubusercontent.com/${repo}/${resolved.ref}/${directory}/${name}/info.json`);
+              if (response.status === 404) { return; } // PL also skips folders without info.json.
+              if (!response.ok) { throw new Error(`could not load ${name}: HTTP ${response.status}`); }
+              info = await response.json() as typeof info;
+              if (!info || typeof info !== "object" || Array.isArray(info)) { throw new Error(`invalid metadata for ${name}`); }
+              try {
+                await fs.promises.mkdir(path.dirname(metadataFile), { recursive: true });
+                await fs.promises.writeFile(metadataFile, JSON.stringify(info));
+              } catch { /* A read-only cache must not disable analysis. */ }
+            }
+            const page = name === "pl-drawing" ? "pl-drawing/index.md"
+              : pages.has(`${name}.md`) ? `elements/${name}.md`
+              : docs ? "elements/index.md" : "elements.md";
+            const url = version === "latest"
+              ? `https://docs.prairielearn.com/${page.replace(/(?:index)?\.md$/, "")}`
+              : `https://github.com/${repo}/blob/${resolved.ref}/docs/${page}`;
+            const element = { name, docs: url };
+            const aliases = Array.isArray(info.additionalNames) ? info.additionalNames.filter((n): n is string => typeof n === "string") : [];
+            for (const key of [name, ...aliases]) {
+              out.set(key, element);
+              out.set(key.replaceAll("-", "_"), element);
+            }
+          } catch (error) {
+            complete = false;
+            this.problems.add(`could not load built-in element ${name} for PL ${version}: ${error}`);
+          }
+        }));
+      }
+      if (complete) {
+        try {
+          await fs.promises.mkdir(path.dirname(file), { recursive: true });
+          await fs.promises.writeFile(file, JSON.stringify([...out]));
+        } catch { /* Cache failures are nonfatal. */ }
+      }
+      return { catalog: out, complete };
+    } catch (error) {
+      this.problems.add(`could not load built-in element catalog for PL ${version}: ${error}`);
+      return;
+    }
   }
 
   get(name: SchemaName, version: PlVersion): Promise<LoadedSchema | undefined> {
@@ -118,9 +228,16 @@ export class SchemaStore {
   }
 
   private resolve(version: PlVersion): Promise<ResolvedVersion | undefined> {
+    const retryAt = this.resolutionRetryAt.get(version);
+    if (retryAt !== undefined && Date.now() >= retryAt) {
+      this.resolving.delete(version); this.resolutionRetryAt.delete(version);
+    }
     let pending = this.resolving.get(version);
     if (!pending) {
-      pending = this.resolveUncached(version);
+      pending = this.resolveUncached(version).then((result) => {
+        if (!result && this.resolving.get(version) === pending) { this.resolutionRetryAt.set(version, Date.now() + retryDelayMs); }
+        return result;
+      });
       this.resolving.set(version, pending);
     }
     return pending;

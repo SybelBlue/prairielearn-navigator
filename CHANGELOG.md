@@ -6,6 +6,15 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ## [Unreleased]
 
+- Add custom-element source navigation, direct usage counts, built-in docs links,
+  and conservative element/extension dependencies in the headless resolver.
+- Report course elements shadowing built-in names or aliases as configurable
+  errors, using a versioned offline catalog cache.
+- Add an editor-only element switch and automatic-analysis line/UTF-8 size
+  limits, with a nonmodal warning and an Analyse Anyway override until file close.
+- Track incomplete analysis coverage and use compact incremental element indexes
+  with shared HTML scanning and efficient source-position lookup.
+
 ## [1.4.2] - 2026-12-04
 
 ## [1.4.1] - 2026-11-09

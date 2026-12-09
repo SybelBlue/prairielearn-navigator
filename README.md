@@ -129,6 +129,58 @@ The npm package also has a typed, headless
 applications that need normalized question-local, inherited-template, and
 course-level file usage without invoking the CLI.
 
+## Elements and automatic analysis
+
+Custom element tags in `question.html` support F12 and Ctrl/Cmd-click to the
+controller declared in `elements/<name>/info.json`, falling back to that metadata
+file. Built-in tags link to documentation. Element metadata and controllers show
+direct opening-tag usage counts and Find References; extension counts describe
+uses of their host element. Inherited question templates are tracked by the
+headless dependency resolver rather than added to direct source counts.
+
+Course elements that shadow a built-in name or alias produce an error by default.
+Configure `rules.element-shadows-builtin` in `.pl-navigator.jsonc`, or the
+corresponding diagnostic severity setting, to change this policy. Built-in names
+and documentation are cached for the configured PrairieLearn version alongside
+schemas. If that catalog is unavailable, collision checks and built-in docs links
+are skipped with one warning; custom element features continue working.
+Failed or partial catalog loads retry after five minutes. **Reload Schemas**
+clears the in-memory caches to retry sooner.
+
+These VS Code settings have user, workspace, and folder scope:
+
+| Setting (`prairielearn-navigator.` prefix) | Default |
+| --- | --- |
+| `elementAnalysis.enabled` | `true` |
+| `analysis.maxFileLines` | `10000` |
+| `analysis.maxFileSizeKB` | `1024` (UTF-8 KiB) |
+
+The element switch covers element navigation, documentation, usage analysis,
+shadowing checks, and existing element-specific file checks. General JSON syntax
+and schema validation remain available. The limits protect all automatic
+Navigator content analysis. Exceeding either limit pauses analysis for that file;
+`0` disables an individual limit. Equality is allowed.
+
+Opening a skipped file shows a nonmodal warning with **Analyse Anyway** and
+**Open Settings**. The override lasts through edits and saves until the last tab
+for that file closes or VS Code reloads. It does not alter settings, enable
+diagnostics for excluded files, or bypass the element switch. **PrairieLearn: Analyse File Anyway** also
+restores analysis after dismissing a warning. The status bar lists background
+skips; usage counts are marked incomplete and unsupported cross-file diagnostics
+are suppressed while inputs are missing. `excludes` suppresses diagnostics;
+navigation and semantic reference counts still work with excluded files.
+
+Excluded files still contribute references used to check other files and remain
+subject to the automatic-analysis limits. If an excluded archive assessment is
+too large to read, the index stays incomplete: ignoring its unknown references
+could falsely report questions as unused. Select it from the status bar to open
+it and choose **Analyse Anyway**, or raise the folder/workspace limits (use `0`
+to disable a limit) for a persistent configuration change.
+
+These controls apply only to the editor. Explicit CLI and library calls perform
+full analysis, and editor rename/removal commands build complete reference data
+before planning edits.
+
 ## Development
 
 Common commands are in the [Makefile](Makefile). Run `make help` to list them:
@@ -139,6 +191,12 @@ make test-all    # lint, CLI tests (Vitest), extension tests (VS Code)
 make package     # build a .vsix
 make check ARGS="path/to/course"   # run the CLI against a course
 ```
+
+`PL_NAVIGATOR_PERF_BASE_REF=<pre-change-revision> npm run test:perf` compares
+cold reference indexing, retained heap, and warm edits against the specified
+Git revision using an isolated 10,000-question fixture. The baseline is required;
+choose the commit before the feature or regression being measured. It enforces 20%
+additional cold-index time, 64 MiB additional heap, and a 16 ms warm-edit p95.
 
 To try every feature, run the **Run Extension (Demo Course)** launch
 configuration (F5 in the Run and Debug view). It opens

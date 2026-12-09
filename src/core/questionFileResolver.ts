@@ -2,10 +2,9 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { isExcluded, loadConfig, NavigatorConfig } from "./config";
 import { courseRelativePath, matchesGlob } from "./courseFiles";
-import { findElements } from "./html";
 import { parseJsonDoc } from "./json";
 import { versionDate } from "./plVersion";
-import { FileRef, findFileRefs, sourceOf } from "./references/extract";
+import { FileRef, findFileRefs, htmlOf, sourceOf } from "./references/extract";
 import { RefSpec, refSpecs } from "./references/specs";
 
 export type QuestionFileProvenance =
@@ -54,6 +53,7 @@ type DependencyTarget =
 interface InternalResolution extends QuestionFileResolution {
   dependencies: DependencyTarget[];
   templates: string[];
+  elementNames: string[];
 }
 
 const ignoredSegments = new Set([".git", "__pycache__", "node_modules"]);
@@ -66,6 +66,11 @@ class Resolver implements QuestionFileResolver {
   private resolutions = new Map<string, InternalResolution>();
   private config: NavigatorConfig;
   private configDiagnostics: string[];
+  private reads = new Map<string, Promise<string | undefined>>();
+  private listings = new Map<string, Promise<fs.Dirent[]>>();
+  private bundles = new Map<string, Promise<InternalResolution>>();
+  private questionsByElement = new Map<string, Set<string>>();
+  private dependents = new Map<string, Set<string>>();
 
   constructor(options: QuestionFileResolverOptions) {
     this.courseRoot = path.resolve(options.courseRoot);
@@ -142,22 +147,25 @@ class Resolver implements QuestionFileResolver {
             }
           }
         }
-        for (const [qid, resolution] of this.resolutions) {
-          if (
-            resolution.dependencies.some((target) =>
-              target.kind === "directory"
-                ? insideRelative(target.path, changed)
-                : target.path === changed,
-            )
-          ) {
-            affected.add(qid);
-          }
+        for (let target = changed; target !== "."; target = path.posix.dirname(target)) {
+          this.dependents.get(target)?.forEach((qid) => affected.add(qid));
+        }
+        const parts = changed.split("/");
+        if (parts[0] === "elements" || parts[0] === "elementExtensions") {
+          if (parts[1]) { this.questionsByElement.get(parts[1])?.forEach((qid) => affected.add(qid)); }
+          else { for (const qids of this.questionsByElement.values()) { qids.forEach((qid) => affected.add(qid)); } }
+        }
+        // Deleted paths cannot be statted, and dots do not distinguish files
+        // from directories. Check registered descendants for every path.
+        for (const [target, qids] of this.dependents) {
+          if (insideRelative(changed, target)) { qids.forEach((qid) => affected.add(qid)); }
         }
       }
     }
 
     for (const qid of [...this.resolutions.keys()]) {
       if (!this.questions.has(qid)) {
+        this.unindexResolution(qid);
         this.resolutions.delete(qid);
       }
     }
@@ -172,21 +180,66 @@ class Resolver implements QuestionFileResolver {
   }
 
   private async resolveQids(qids: readonly string[]): Promise<void> {
-    await Promise.all(
-      qids.map(async (qid) => {
-        try {
-          this.resolutions.set(qid, await this.resolveQuestion(qid));
-        } catch (error) {
-          this.resolutions.set(qid, {
-            files: [],
-            complete: false,
-            diagnostics: [`Resolver failure: ${this.errorMessage(error)}`],
-            dependencies: [],
-            templates: [],
-          });
+    this.reads.clear(); this.listings.clear(); this.bundles.clear();
+    let next = 0;
+    try {
+      await Promise.all(Array.from({ length: Math.min(8, qids.length) }, async () => {
+        while (next < qids.length) {
+          const qid = qids[next++];
+          this.unindexResolution(qid);
+          try {
+            this.resolutions.set(qid, await this.resolveQuestion(qid));
+          } catch (error) {
+            this.resolutions.set(qid, {
+              files: [],
+              complete: false,
+              diagnostics: [`Resolver failure: ${this.errorMessage(error)}`],
+              dependencies: [],
+              templates: [],
+              elementNames: [],
+            });
+          }
+          const resolution = this.resolutions.get(qid)!;
+          for (const name of resolution.elementNames) { this.addDependent(this.questionsByElement, name, qid); }
+          for (const target of resolution.dependencies) { this.addDependent(this.dependents, target.path, qid); }
         }
-      }),
-    );
+      }));
+    } finally {
+      this.reads.clear(); this.listings.clear(); this.bundles.clear();
+    }
+  }
+
+  private addDependent(map: Map<string, Set<string>>, key: string, qid: string) {
+    let qids = map.get(key);
+    if (!qids) { map.set(key, qids = new Set()); }
+    qids.add(qid);
+  }
+
+  private unindexResolution(qid: string) {
+    const previous = this.resolutions.get(qid);
+    const remove = (map: Map<string, Set<string>>, key: string) => {
+      const qids = map.get(key); qids?.delete(qid); if (!qids?.size) { map.delete(key); }
+    };
+    previous?.elementNames.forEach((name) => remove(this.questionsByElement, name));
+    previous?.dependencies.forEach((target) => remove(this.dependents, target.path));
+  }
+
+  private read(file: string, shared = true): Promise<string | undefined> {
+    let pending = this.reads.get(file);
+    if (!pending) {
+      pending = fs.promises.readFile(file, "utf8").catch(() => undefined);
+      if (shared) { this.reads.set(file, pending); }
+    }
+    return pending;
+  }
+
+  private list(directory: string, shared = true): Promise<fs.Dirent[]> {
+    let pending = this.listings.get(directory);
+    if (!pending) {
+      pending = fs.promises.readdir(directory, { withFileTypes: true });
+      if (shared) { this.listings.set(directory, pending); }
+    }
+    return pending;
   }
 
   private async resolveQuestion(qid: string): Promise<InternalResolution> {
@@ -195,6 +248,7 @@ class Resolver implements QuestionFileResolver {
     const dependencies: DependencyTarget[] = [];
     const templates = new Set<string>();
     const visited = new Set<string>();
+    const elementNames = new Set<string>();
 
     const resolveLayer = async (
       layerQid: string,
@@ -223,7 +277,8 @@ class Resolver implements QuestionFileResolver {
           continue;
         }
         dependencies.push({ kind: "file", path: sourceRelative });
-        const text = await fs.promises.readFile(sourcePath, "utf-8");
+        const text = await this.read(sourcePath, provenance === "template-local");
+        if (text === undefined) { diagnostics.push(`${sourceRelative}: could not read file`); continue; }
         if (basename === "info.json") {
           const parsed = parseJsonDoc(text);
           if (parsed.errors.length > 0) {
@@ -232,14 +287,25 @@ class Resolver implements QuestionFileResolver {
             );
           }
         }
+        const source = sourceOf(text);
         const refs = findFileRefs(
-          sourceOf(text),
+          source,
           sourceRelative,
           versionDate(this.config.plVersion),
           { courseRoot: this.courseRoot, fileDir: directory },
           (spec) => spec.files === `questions/**/${basename}`,
         );
-        this.dynamicHtmlDiagnostics(sourceRelative, text, diagnostics);
+        this.dynamicHtmlDiagnostics(sourceRelative, source, diagnostics);
+        if (basename === "question.html") {
+          for (const tag of htmlOf(source)) {
+            if (tag.closing || elementNames.has(tag.name)) { continue; }
+            elementNames.add(tag.name);
+            const bundle = await this.elementBundle(tag.name);
+            for (const file of bundle.files) { files.set(file.path, this.provenanceFor(file.path, files.get(file.path))); }
+            diagnostics.push(...bundle.diagnostics);
+            dependencies.push(...bundle.dependencies);
+          }
+        }
         for (const ref of refs) {
           if (ref.value.includes("{{")) {
             diagnostics.push(
@@ -296,7 +362,47 @@ class Resolver implements QuestionFileResolver {
       diagnostics: sortedDiagnostics,
       dependencies: uniqueTargets(dependencies),
       templates: [...templates].sort(),
+      elementNames: [...elementNames],
     };
+  }
+
+  private elementBundle(name: string): Promise<InternalResolution> {
+    let pending = this.bundles.get(name);
+    if (!pending) { this.bundles.set(name, pending = this.loadElementBundle(name)); }
+    return pending;
+  }
+
+  private async loadElementBundle(name: string): Promise<InternalResolution> {
+    const files = new Map<string, QuestionFileProvenance>();
+    const diagnostics: string[] = [];
+    const dependencies: DependencyTarget[] = [];
+    const custom = `elements/${name}`;
+    const host = `elementExtensions/${name}`;
+    const roots: string[] = [];
+    const metadata = await this.read(this.absolute(`${custom}/info.json`));
+    if (metadata !== undefined || fs.existsSync(this.absolute(custom))) {
+      roots.push(custom);
+    }
+    // Watch the host directory even when it has no extensions yet.
+    dependencies.push({ kind: "directory", path: host });
+    for (const entry of await this.list(this.absolute(host)).catch(() => [])) {
+      if (entry.isDirectory() && await this.read(this.absolute(`${host}/${entry.name}/info.json`)) !== undefined) { roots.push(`${host}/${entry.name}`); }
+    }
+    for (const root of roots) {
+      if (this.ignored(root)) { continue; }
+      dependencies.push({ kind: "directory", path: root });
+      await this.collectDirectory(this.absolute(root), "course-level", files, diagnostics);
+      const infoPath = `${root}/info.json`;
+      const text = await this.read(this.absolute(infoPath));
+      if (text === undefined) { diagnostics.push(`${infoPath}: missing element metadata`); continue; }
+      const source = sourceOf(text);
+      if (source.doc.errors.length) { diagnostics.push(`${infoPath}: invalid JSON; dependency resolution is partial`); }
+      for (const ref of findFileRefs(source, infoPath, versionDate(this.config.plVersion), { courseRoot: this.courseRoot, fileDir: this.absolute(root) })) {
+        if (ref.value.includes("{{")) { diagnostics.push(`${infoPath}: dynamic reference cannot be resolved (${ref.spec.id})`); continue; }
+        await this.resolveReference(ref, infoPath, files, diagnostics, dependencies);
+      }
+    }
+    return { files: [...files].map(([path, provenance]) => ({ path, provenance })), diagnostics, complete: !diagnostics.length, dependencies, templates: [], elementNames: [] };
   }
 
   private async resolveReference(
@@ -374,7 +480,7 @@ class Resolver implements QuestionFileResolver {
   ): Promise<void> {
     let entries: fs.Dirent[];
     try {
-      entries = await fs.promises.readdir(directory, { withFileTypes: true });
+      entries = await this.list(directory, provenance !== "question-local");
     } catch (error) {
       const relative = this.relativeOrNull(directory) ?? "outside course";
       diagnostics.push(
@@ -441,14 +547,15 @@ class Resolver implements QuestionFileResolver {
 
   private dynamicHtmlDiagnostics(
     sourceRelative: string,
-    text: string,
+    source: ReturnType<typeof sourceOf>,
     diagnostics: string[],
   ) {
     for (const spec of refSpecs as readonly RefSpec[]) {
       if (spec.source !== "html" || !matchesGlob(sourceRelative, spec.files)) {
         continue;
       }
-      for (const element of findElements(text, spec.html.tag)) {
+      for (const element of htmlOf(source)) {
+        if (element.closing || element.name !== spec.html.tag) { continue; }
         const value = element.attributes.get(spec.html.attr)?.value;
         const directory = element.attributes.get("directory")?.value;
         const type = element.attributes.get("type")?.value;

@@ -27,6 +27,7 @@ export function useLocation(use: Use): vscode.Location {
 /** Lists assessments, and answers question uses from the reference index. */
 export class AssessmentCache {
   private fileWatcher: FileWatcher;
+  private referenceSubscription: vscode.Disposable;
   private onUpdatedEmitter = new vscode.EventEmitter<vscode.Uri[]>();
 
   public readonly onUpdated = this.onUpdatedEmitter.event;
@@ -39,8 +40,13 @@ export class AssessmentCache {
     this.fileWatcher.onUpdated(() =>
       this.onUpdatedEmitter.fire(this.fileWatcher.getUris())
     );
-    this.references.onChanged(({ changed }) => {
-      if (path.basename(changed) === "infoAssessment.json") {
+    this.referenceSubscription = this.references.onChanged(({ courseRoot, changed, affected }) => {
+      const assessmentChanged = path.basename(changed) === "infoAssessment.json";
+      if (changed === courseRoot || (!assessmentChanged && affected.some((file) => path.basename(file) === "infoAssessment.json"))) {
+        // Folder-only events and full index replacements also change the
+        // assessment list, including when the last assessment was removed.
+        void this.fileWatcher.refresh();
+      } else if (assessmentChanged) {
         this.onUpdatedEmitter.fire(this.fileWatcher.getUris());
       }
     });
@@ -107,6 +113,7 @@ export class AssessmentCache {
   }
 
   public dispose() {
+    this.referenceSubscription.dispose();
     this.fileWatcher.dispose();
     this.onUpdatedEmitter.dispose();
   }

@@ -1,13 +1,16 @@
 import * as path from "node:path";
 import { isExcluded, NavigatorConfig } from "../config";
-import { courseRelativePath, matchesGlob } from "../courseFiles";
+import { courseRelativePath, matchesGlob, questionHtml } from "../courseFiles";
+import { scanHtmlAsync } from "../html";
 import { Diagnostic } from "../diagnostic";
 import { JsonDoc, parseJsonDoc } from "../json";
 import { IsoDate, matchesRange, versionDate } from "../plVersion";
 import { questionDirsWithoutInfo } from "../questionDirs";
 import { ReferenceIndex } from "../referenceIndex";
 import { SchemaStore } from "../schemas";
-import { isRuleId, ruleDiagnosticCode, RuleId, rules } from "./registry";
+import { indexedRules, isRuleId, ruleDiagnosticCode, RuleId, rules } from "./registry";
+import { isElementSpec } from "../elements";
+import { refSpecs } from "../references/specs";
 import { RuleEntry, RuleImpl, RuleTable } from "./types";
 
 /** The implementation of each rule that applies to `relPath` at `plDate`. */
@@ -49,17 +52,24 @@ export async function runRules(
     config: NavigatorConfig;
     schemas: SchemaStore;
     references?: ReferenceIndex;
+    /** Editor-only policy; headless callers retain full analysis. */
+    elements?: boolean;
+    readText?: (file: string) => string | undefined;
+    isCurrent?: () => boolean;
   }
 ): Promise<Diagnostic[]> {
   const { courseRoot, config, schemas, references } = options;
   const relPath = courseRelativePath(courseRoot, filePath);
   const plDate = versionDate(config.plVersion);
   let doc: JsonDoc | undefined;
+  const tags = options.elements !== false && matchesGlob(relPath, questionHtml)
+    ? await scanHtmlAsync(text, false, options.isCurrent) : undefined;
   const ctx = {
     courseRoot,
     filePath,
     relPath,
     text,
+    tags,
     // Parsed on first use: not every rule reads JSON
     get doc() {
       return (doc ??= parseJsonDoc(text));
@@ -68,11 +78,15 @@ export async function runRules(
     plDate,
     schemas,
     references,
+    readText: options.readText,
   };
 
   const results = await Promise.all(
     selectRules<RuleId>(relPath, plDate)
       .filter(([id]) => config.rules[id] !== "off")
+      .filter(([id]) => references?.complete !== false || !indexedRules.includes(id))
+      .filter(([id]) => options.elements !== false || (id !== "element-shadows-builtin" &&
+        !refSpecs.some((spec) => spec.rule === id && isElementSpec(spec) && matchesGlob(relPath, spec.files))))
       .map(async ([id, impl]) => {
         const setting = config.rules[id];
         let diagnostics: Diagnostic[];

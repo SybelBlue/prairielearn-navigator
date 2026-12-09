@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { Node } from "jsonc-parser";
 import { matchesGlob } from "../courseFiles";
-import { findElements, HtmlElement } from "../html";
+import { scanHtml, HtmlElement } from "../html.js";
 import { JsonDoc, parseJsonDoc } from "../json.js";
 import { treeOf } from "../jsonTree";
 import { IsoDate, matchesRange } from "../plVersion.js";
@@ -30,17 +30,48 @@ export interface FileRef {
 interface SourceFile {
   text: string;
   readonly doc: JsonDoc;
+  readonly tags?: HtmlElement[];
+}
+
+const htmlSnapshots = new WeakMap<SourceFile, HtmlElement[]>();
+const referenceTags = new Set(refSpecs.flatMap((spec) => spec.source === "html" ? [spec.html.tag] : []));
+const referenceElements = new WeakMap<SourceFile, Map<string, HtmlElement[]>>();
+const noElements: readonly HtmlElement[] = [];
+
+/** Reuse tag groups across rules instead of visiting every tag for every spec. */
+function elementsForReference(source: SourceFile, name: string): readonly HtmlElement[] {
+  let groups = referenceElements.get(source);
+  if (!groups) {
+    groups = new Map(); referenceElements.set(source, groups);
+    for (const element of htmlOf(source)) {
+      if (element.closing || !referenceTags.has(element.name)) { continue; }
+      let matches = groups.get(element.name);
+      if (!matches) { groups.set(element.name, matches = []); }
+      matches.push(element);
+    }
+  }
+  return groups.get(name) ?? noElements;
+}
+
+/** Shared across reference rules and element indexing for a source snapshot. */
+export function htmlOf(source: SourceFile): HtmlElement[] {
+  if (source.tags) { return source.tags; }
+  let tags = htmlSnapshots.get(source);
+  if (!tags) { htmlSnapshots.set(source, tags = scanHtml(source.text, false)); }
+  return tags;
 }
 
 /** A SourceFile that parses its JSON on first use. */
-export function sourceOf(text: string): SourceFile {
+export function sourceOf(text: string, tags?: HtmlElement[]): SourceFile {
   let doc: JsonDoc | undefined;
-  return {
+  const source = {
     text,
     get doc() {
       return (doc ??= parseJsonDoc(text));
     },
   };
+  if (tags) { htmlSnapshots.set(source, tags); }
+  return source;
 }
 
 /** Whether any reference spec reads this course-relative path. */
@@ -67,7 +98,7 @@ export function findFileRefs(
         jsonRefs(spec, spec.json.json, spec.json.base, tree, ctx, refs);
       }
     } else {
-      for (const element of findElements(source.text, spec.html.tag)) {
+      for (const element of elementsForReference(source, spec.html.tag)) {
         const ref = htmlRef(spec, element, ctx);
         if (ref) {
           refs.push(ref);
