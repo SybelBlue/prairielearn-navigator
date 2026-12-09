@@ -746,28 +746,39 @@ test("a folder-only creation indexes nested question HTML and element metadata",
   assert.equal(index.elementDefinition("my-el")?.controller, path.join(root, "elements/my-el/main.py"));
 });
 
-test("a change-only folder replacement rebuilds new inputs and reports removed inputs", async () => {
-  const oldInfo = write("questions/q/info.json", '{"tags":["old"]}');
-  write("questions/q/question.html", "<old-el/>");
-  const { cache } = referenceCache(undefined, 100);
-  const before = (await cache.whenIndexed(mock.vscode.Uri.file(oldInfo)))!;
-  fs.rmSync(path.dirname(oldInfo), { recursive: true });
-  const html = write("questions/q/question.html", '<new-el/><pl-figure file-name="new.png"/>');
-  const notifications: { changed: string; affected: string[] }[] = [];
-  cache.onChanged((event) => notifications.push(event));
-  // VS Code coalesces DELETED then ADDED on the same path into UPDATED:
-  // src/vs/platform/files/test/common/watcher.test.ts, "flatten DELETE ...".
-  mock.watchers[0].change.fire(mock.vscode.Uri.file(path.dirname(html)));
-  const after = (await cache.whenIndexed(mock.vscode.Uri.file(html)))!;
-  assert.notEqual(after, before);
-  assert.equal(after.elementUsageCount("old-el").uses, 0);
-  assert.equal(after.elementUsageCount("new-el").uses, 1);
-  assert.equal(after.usesOf(path.join(path.dirname(html), "clientFilesQuestion/new.png")).length, 1);
-  assert.ok(!after.files().includes(oldInfo));
-  assert.equal(notifications.length, 1);
-  assert.equal(notifications[0].changed, root);
-  assert.ok(notifications[0].affected.includes(oldInfo));
-});
+for (const interrupt of [false, true]) {
+  test(`a change-only folder replacement reports removed inputs${interrupt ? " after interrupting a rebuild" : ""}`, async () => {
+    const oldInfo = write("questions/q/info.json", '{"tags":["old"]}');
+    write("questions/q/question.html", "<old-el/>");
+    const { cache } = referenceCache(undefined, 100);
+    const before = (await cache.whenIndexed(mock.vscode.Uri.file(oldInfo)))!;
+    fs.rmSync(path.dirname(oldInfo), { recursive: true });
+    const html = write("questions/q/question.html", '<new-el/><pl-figure file-name="new.png"/>');
+    const notifications: { changed: string; affected: string[] }[] = [];
+    cache.onChanged((event) => notifications.push(event));
+    let release!: () => void, started!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const reading = new Promise<void>((resolve) => { started = resolve; });
+    if (interrupt) {
+      const read = policy.readText.bind(policy);
+      vi.spyOn(policy, "readText").mockImplementationOnce(async (...args) => { started(); await gate; return read(...args); });
+    }
+    // VS Code coalesces DELETED then ADDED on the same path into UPDATED:
+    // src/vs/platform/files/test/common/watcher.test.ts, "flatten DELETE ...".
+    mock.watchers[0].change.fire(mock.vscode.Uri.file(path.dirname(html)));
+    const pending = cache.whenIndexed(mock.vscode.Uri.file(html));
+    if (interrupt) { await reading; mock.watchers[0].change.fire(mock.vscode.Uri.file(path.dirname(html))); release(); }
+    const after = (await pending)!;
+    assert.notEqual(after, before);
+    assert.equal(after.elementUsageCount("old-el").uses, 0);
+    assert.equal(after.elementUsageCount("new-el").uses, 1);
+    assert.equal(after.usesOf(path.join(path.dirname(html), "clientFilesQuestion/new.png")).length, 1);
+    assert.ok(!after.files().includes(oldInfo));
+    assert.equal(notifications.length, 1);
+    assert.equal(notifications[0].changed, root);
+    assert.ok(notifications[0].affected.includes(oldInfo));
+  });
+}
 
 for (const enabled of [true, false]) {
   test(`folder rebuilds use the course-root element setting (${enabled}) despite a differing nested setting`, async () => {

@@ -32,6 +32,8 @@ export class ReferenceIndexCache {
   private building = new Map<string, { done: Promise<ReferenceIndex | undefined>; changed: Set<string> }>();
   private timers = new Map<string, NodeJS.Timeout>();
   private rebuildTimers = new Map<string, NodeJS.Timeout>();
+  /** Removed inputs still need invalidation if a replacement build is superseded. */
+  private replacedFiles = new Map<string, Set<string>>();
   private disposed = false;
   private generations = new Map<string, number>();
   private sequence = 0;
@@ -74,6 +76,7 @@ export class ReferenceIndexCache {
         for (const root of this.indexes.keys()) { if (!roots.includes(root)) { this.indexes.delete(root); } }
         for (const root of this.building.keys()) { if (!roots.includes(root)) { this.building.delete(root); } }
         for (const root of this.rebuildTimers.keys()) { if (!roots.includes(root)) { this.cancelRebuild(root); } }
+        for (const root of this.replacedFiles.keys()) { if (!roots.includes(root)) { this.replacedFiles.delete(root); } }
       }),
       { dispose: () => this.timers.forEach((t) => clearTimeout(t)) }
     );
@@ -129,12 +132,14 @@ export class ReferenceIndexCache {
 
   private rebuild(courseRoot: string): Promise<ReferenceIndex | undefined> {
     this.cancelRebuild(courseRoot);
-    const previous = this.indexes.get(courseRoot)?.files() ?? [];
+    const previous = this.replacedFiles.get(courseRoot) ?? new Set<string>();
+    for (const file of this.indexes.get(courseRoot)?.files() ?? []) { previous.add(file); }
+    this.replacedFiles.set(courseRoot, previous);
     this.indexes.delete(courseRoot); this.building.delete(courseRoot);
-    return this.build(courseRoot, previous);
+    return this.build(courseRoot);
   }
 
-  private build(courseRoot: string, previousFiles: string[] = []): Promise<ReferenceIndex | undefined> {
+  private build(courseRoot: string): Promise<ReferenceIndex | undefined> {
     if (this.disposed) { return Promise.resolve(undefined); }
     const pending = this.building.get(courseRoot);
     if (pending) {
@@ -171,6 +176,8 @@ export class ReferenceIndexCache {
       this.indexes.set(courseRoot, index);
       changed.forEach((file) => this.refresh(vscode.Uri.file(file), undefined));
       console.info(`prairielearn -- indexed references in ${courseRoot} in ${Date.now() - started}ms`);
+      const previousFiles = this.replacedFiles.get(courseRoot) ?? [];
+      this.replacedFiles.delete(courseRoot);
       this.onChangedEmitter.fire({ courseRoot, changed: courseRoot, affected: [...new Set([...previousFiles, ...index.files(), path.join(courseRoot, "infoCourse.json")])] });
       return index;
     });
@@ -291,7 +298,7 @@ export class ReferenceIndexCache {
   dispose() {
     this.disposed = true;
     for (const root of this.rebuildTimers.keys()) { this.cancelRebuild(root); }
-    this.indexes.clear(); this.building.clear();
+    this.indexes.clear(); this.building.clear(); this.replacedFiles.clear();
     this.disposables.forEach((d) => d.dispose());
     this.onChangedEmitter.dispose();
   }
