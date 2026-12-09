@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as vscode from "vscode";
 import { isWithinDir } from "./core/courseFiles";
-import { AnalysisLimits, AnalysisLimitViolation, analysisLimit, defaultAnalysisLimits, LineCounter, textLimitViolation } from "./core/analysisLimits";
+import { AnalysisLimits, AnalysisLimitViolation, analysisLimit, defaultAnalysisLimits, LineCounter } from "./core/analysisLimits";
 
 let current: AnalysisPolicy | undefined;
 export function analysisPolicy(): AnalysisPolicy | undefined { return current; }
@@ -173,9 +173,8 @@ export class AnalysisPolicy implements vscode.Disposable {
         this.record(uri, violation); return text;
       }
       const text = await fs.promises.readFile(file, "utf8");
-      const violation = override ? undefined : textLimitViolation(text, limits);
-      this.record(uri, violation);
-      return violation ? undefined : text;
+      this.record(uri, undefined);
+      return text;
     } catch { this.record(uri, undefined); return; }
   }
 
