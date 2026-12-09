@@ -1,6 +1,6 @@
 {
   "name": "@sybelblue/prairielearn-navigator",
-  "version": "1.4.2",
+  "version": "1.5.0",
   "description": "Check PrairieLearn courses and update semantic QID references",
   "license": "MIT",
   "repository": {

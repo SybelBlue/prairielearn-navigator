@@ -6,6 +6,8 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-09
+
 - Navigate from course custom-element tags to their controllers and see direct
   question usage counts and references in VS Code.
 
