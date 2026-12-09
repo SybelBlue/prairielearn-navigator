@@ -346,8 +346,8 @@ function usedNames(relPath: string, value: () => unknown): UsedNames | undefined
   };
 }
 
-/** Files the index reads: every file that can hold references, and infoCourse.json. */
-export function referenceInputGlobs(elements = true): string[] {
+/** Input glob patterns, including infoCourse.json and omitting element inputs when disabled. */
+function referenceInputGlobs(elements = true): string[] {
   return [...new Set([...refSpecs.filter((s) => elements || !isElementSpec(s)).map((s) => s.files), courseFiles.course])];
 }
 
