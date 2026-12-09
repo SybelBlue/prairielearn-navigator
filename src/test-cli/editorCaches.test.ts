@@ -91,13 +91,13 @@ let root: string;
 let policy: AnalysisPolicy;
 const disposables: { dispose(): void }[] = [];
 function write(file: string, text: string) { const target = path.join(root, file); fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, text); return target; }
-function referenceCache(getRoot: (uri: { fsPath: string }) => string = () => root) {
+function referenceCache(getRoot: (uri: { fsPath: string }) => string = () => root, debounceMs = 0) {
   const courseChanges = new mock.Emitter<string[]>();
   const configChanges = new mock.Emitter<void>();
   const cache = new ReferenceIndexCache({ getCourseIdFor: getRoot, onUpdated: courseChanges.event } as unknown as CourseCache,
-    { configFor: () => loadConfig(root).config, onChanged: configChanges.event } as unknown as ConfigProvider, 0);
+    { configFor: () => loadConfig(root).config, onChanged: configChanges.event } as unknown as ConfigProvider, debounceMs);
   disposables.push(cache);
-  return { cache, configChanges };
+  return { cache, configChanges, courseChanges };
 }
 
 async function questionCache() {
@@ -605,16 +605,17 @@ test("folder-only move events restore assessment references at their new paths",
   const index = (await cache.whenIndexed(mock.vscode.Uri.file(info)))!;
   assert.equal(index.usesOf(path.dirname(info)).length, 1);
   fs.renameSync(oldDirectory, newDirectory);
-  const settled = new Promise<void>((resolve) => cache.onChanged(({ changed }) => { if (changed === newDirectory) { resolve(); } }));
+  const settled = new Promise<void>((resolve) => cache.onChanged(({ changed }) => { if (changed === root) { resolve(); } }));
   mock.watchers[0].remove.fire(mock.vscode.Uri.file(oldDirectory));
   mock.watchers[0].create.fire(mock.vscode.Uri.file(newDirectory));
   await settled;
-  assert.equal(await cache.whenIndexed(mock.vscode.Uri.file(info)), index);
-  assert.deepEqual(index.usesOf(path.dirname(info)).map((use) => use.file), [path.join(newDirectory, "infoAssessment.json")]);
-  assert.ok(!index.files().includes(oldFile));
+  const rebuilt = (await cache.whenIndexed(mock.vscode.Uri.file(info)))!;
+  assert.notEqual(rebuilt, index);
+  assert.deepEqual(rebuilt.usesOf(path.dirname(info)).map((use) => use.file), [path.join(newDirectory, "infoAssessment.json")]);
+  assert.ok(!rebuilt.files().includes(oldFile));
 });
 
-test("folder discovery emits one event with all input and dependent files", async () => {
+test("a folder rebuild emits one course event with all input and dependent files", async () => {
   const info = write("infoCourse.json", '{}');
   const question = write("questions/q/info.json", '{}');
   const { cache } = referenceCache();
@@ -624,39 +625,46 @@ test("folder discovery emits one event with all input and dependent files", asyn
   const directory = path.join(root, "courseInstances/Fall/assessments");
   const events: { changed: string; affected: string[] }[] = [];
   const settled = new Promise<void>((resolve) => cache.onChanged((event) => {
-    events.push(event); if (event.changed === directory) { resolve(); }
+    events.push(event); if (event.changed === root) { resolve(); }
   }));
   mock.watchers[0].create.fire(mock.vscode.Uri.file(directory));
   await settled;
   assert.equal(events.length, 1);
-  assert.equal(events[0].changed, directory);
+  assert.equal(events[0].changed, root);
   assert.deepEqual(events[0].affected.sort(), [first, second, question, info].sort());
 });
 
-test("directory changes do not discover inputs, and creates read only matching inputs in that subtree", async () => {
+test("directory create and change bursts debounce into one rebuild of the affected course", async () => {
+  vi.useFakeTimers();
   const info = write("infoCourse.json", "{}");
   write("questions/other/question.html", "<other-el/>");
-  const { cache } = referenceCache();
+  const otherRoot = path.join(root, "other");
+  const other = write("other/infoCourse.json", "{}");
+  const { cache } = referenceCache((uri) => uri.fsPath.startsWith(otherRoot + path.sep) ? otherRoot : root, 100);
   await cache.whenIndexed(mock.vscode.Uri.file(info));
+  const otherIndex = await cache.whenIndexed(mock.vscode.Uri.file(other));
   const html = write("questions/unit/q/question.html", "<my-el/>");
   const metadata = write("questions/unit/q/info.json", "{}");
   write("questions/unit/q/clientFilesQuestion/large.js", "large data");
   write("node_modules/pkg/questions/q/question.html", "<ignored-el/>");
   const read = vi.spyOn(policy, "readText"), glob = vi.spyOn(fs.promises, "glob");
   mock.watchers[0].change.fire(mock.vscode.Uri.file(path.join(root, "questions")));
-  await new Promise<void>((resolve) => setImmediate(resolve));
+  await vi.advanceTimersByTimeAsync(99);
   assert.equal(glob.mock.calls.length, 0);
   assert.equal(read.mock.calls.length, 0);
   const directory = path.join(root, "questions/unit");
-  const settled = new Promise<void>((resolve) => cache.onChanged(({ changed }) => { if (changed === directory) { resolve(); } }));
+  const settled = new Promise<void>((resolve) => cache.onChanged(({ changed }) => { if (changed === root) { resolve(); } }));
   mock.watchers[0].create.fire(mock.vscode.Uri.file(directory));
+  await vi.advanceTimersByTimeAsync(99);
+  assert.equal(glob.mock.calls.length, 0);
+  await vi.advanceTimersByTimeAsync(1);
   await settled;
-  assert.deepEqual(read.mock.calls.map(([file]) => file).sort(), [html, metadata].sort());
-  assert.ok(Array.isArray(glob.mock.calls[0][0]));
-  assert.ok(!glob.mock.calls[0][0].includes("**/*"));
+  assert.equal(glob.mock.calls.length, 1);
+  assert.deepEqual(read.mock.calls.map(([file]) => file).sort(), [info, html, metadata, path.join(root, "questions/other/question.html")].sort());
+  assert.equal(await cache.whenIndexed(mock.vscode.Uri.file(other)), otherIndex);
 });
 
-test("folder creates queued during a build retain discovery after a following change", async () => {
+test("a folder replacement during an initial build redirects its awaiters to a complete replacement", async () => {
   const info = write("infoCourse.json", "{}");
   const { cache } = referenceCache();
   let release!: () => void, started!: () => void;
@@ -668,12 +676,10 @@ test("folder creates queued during a build retain discovery after a following ch
   await reading;
   const html = write("questions/new/question.html", "<new-el/>");
   const directory = path.dirname(html);
-  const settled = new Promise<void>((resolve) => cache.onChanged(({ changed }) => { if (changed === directory) { resolve(); } }));
   mock.watchers[0].create.fire(mock.vscode.Uri.file(directory));
   mock.watchers[0].change.fire(mock.vscode.Uri.file(directory));
   release();
   const index = (await pending)!;
-  await settled;
   assert.equal(index.elementUsageCount("new-el").uses, 1);
 });
 
@@ -688,30 +694,95 @@ test("folder-only moves retain references from symlinked question inputs", async
   const index = (await cache.whenIndexed(mock.vscode.Uri.file(sharedHtml)))!;
   assert.equal(index.elementUsageCount("my-el").uses, 1);
   fs.renameSync(oldDirectory, newDirectory);
-  const settled = new Promise<void>((resolve) => cache.onChanged(({ changed }) => { if (changed === newDirectory) { resolve(); } }));
+  const settled = new Promise<void>((resolve) => cache.onChanged(({ changed }) => { if (changed === root) { resolve(); } }));
   mock.watchers[0].remove.fire(mock.vscode.Uri.file(oldDirectory));
   mock.watchers[0].create.fire(mock.vscode.Uri.file(newDirectory));
   await settled;
-  assert.deepEqual(index.elementUsesOf("my-el").map((use) => use.file), [path.join(newDirectory, "question.html")]);
-  assert.equal(index.usesOf(path.join(newDirectory, "clientFilesQuestion/figure.png")).length, 1);
-  assert.deepEqual(index.filesUsing("tags"), [path.join(newDirectory, "info.json")]);
-  assert.ok(!index.files().some((file) => file.startsWith(oldDirectory + path.sep)));
+  const rebuilt = (await cache.whenIndexed(mock.vscode.Uri.file(newDirectory)))!;
+  assert.deepEqual(rebuilt.elementUsesOf("my-el").map((use) => use.file), [path.join(newDirectory, "question.html")]);
+  assert.equal(rebuilt.usesOf(path.join(newDirectory, "clientFilesQuestion/figure.png")).length, 1);
+  assert.deepEqual(rebuilt.filesUsing("tags"), [path.join(newDirectory, "info.json")]);
+  assert.ok(!rebuilt.files().some((file) => file.startsWith(oldDirectory + path.sep)));
 });
 
 test("a folder-only creation indexes nested question HTML and element metadata", async () => {
   const info = write("infoCourse.json", "{}");
   const { cache } = referenceCache();
-  const index = (await cache.whenIndexed(mock.vscode.Uri.file(info)))!;
+  await cache.whenIndexed(mock.vscode.Uri.file(info));
   const html = write("questions/unit/q/question.html", "<my-el/>");
   write("questions/unit/q/info.json", "{}");
   write("elements/my-el/info.json", '{"controller":"main.py"}');
   for (const directory of [path.join(root, "questions/unit"), path.join(root, "elements")]) {
-    const settled = new Promise<void>((resolve) => cache.onChanged(({ changed }) => { if (changed === directory) { resolve(); } }));
+    const settled = new Promise<void>((resolve) => cache.onChanged(({ changed }) => { if (changed === root) { resolve(); } }));
     mock.watchers[0].create.fire(mock.vscode.Uri.file(directory));
     await settled;
   }
+  const index = (await cache.whenIndexed(mock.vscode.Uri.file(info)))!;
   assert.deepEqual(index.elementUsesOf("my-el").map((use) => use.file), [html]);
   assert.equal(index.elementDefinition("my-el")?.controller, path.join(root, "elements/my-el/main.py"));
+});
+
+test("a change-only folder replacement rebuilds new inputs and reports removed inputs", async () => {
+  const oldInfo = write("questions/q/info.json", '{"tags":["old"]}');
+  write("questions/q/question.html", "<old-el/>");
+  const { cache } = referenceCache(undefined, 100);
+  const before = (await cache.whenIndexed(mock.vscode.Uri.file(oldInfo)))!;
+  fs.rmSync(path.dirname(oldInfo), { recursive: true });
+  const html = write("questions/q/question.html", '<new-el/><pl-figure file-name="new.png"/>');
+  const notifications: { changed: string; affected: string[] }[] = [];
+  cache.onChanged((event) => notifications.push(event));
+  // VS Code coalesces DELETED then ADDED on the same path into UPDATED:
+  // src/vs/platform/files/test/common/watcher.test.ts, "flatten DELETE ...".
+  mock.watchers[0].change.fire(mock.vscode.Uri.file(path.dirname(html)));
+  const after = (await cache.whenIndexed(mock.vscode.Uri.file(html)))!;
+  assert.notEqual(after, before);
+  assert.equal(after.elementUsageCount("old-el").uses, 0);
+  assert.equal(after.elementUsageCount("new-el").uses, 1);
+  assert.equal(after.usesOf(path.join(path.dirname(html), "clientFilesQuestion/new.png")).length, 1);
+  assert.ok(!after.files().includes(oldInfo));
+  assert.equal(notifications.length, 1);
+  assert.equal(notifications[0].changed, root);
+  assert.ok(notifications[0].affected.includes(oldInfo));
+});
+
+for (const enabled of [true, false]) {
+  test(`folder rebuilds use the course-root element setting (${enabled}) despite a differing nested setting`, async () => {
+    const info = write("infoCourse.json", "{}");
+    vi.spyOn(policy, "elementsEnabled").mockImplementation((uri) => uri.fsPath === root ? enabled : !enabled);
+    const { cache } = referenceCache();
+    await cache.whenIndexed(mock.vscode.Uri.file(info));
+    write("elements/my-el/info.json", '{"controller":"main.py"}');
+    write("questions/q/question.html", "<my-el/>");
+    mock.watchers[0].create.fire(mock.vscode.Uri.file(path.join(root, "elements/my-el")));
+    const index = (await cache.whenIndexed(mock.vscode.Uri.file(info)))!;
+    assert.equal(!!index.elementDefinition("my-el"), enabled);
+    assert.equal(index.elementUsageCount("my-el").uses, enabled ? 1 : 0);
+  });
+}
+
+for (const end of ["dispose", "remove course"]) {
+  test(`queued folder rebuilds are cancelled on ${end}`, async () => {
+    vi.useFakeTimers();
+    const info = write("infoCourse.json", "{}");
+    const { cache, courseChanges } = referenceCache(undefined, 100);
+    await cache.whenIndexed(mock.vscode.Uri.file(info));
+    const read = vi.spyOn(policy, "readText");
+    mock.watchers[0].change.fire(mock.vscode.Uri.file(root));
+    if (end === "dispose") { cache.dispose(); }
+    else { courseChanges.fire([]); }
+    await vi.advanceTimersByTimeAsync(100);
+    assert.equal(read.mock.calls.length, 0);
+  });
+}
+
+test("directory events do not build courses whose references were never requested", async () => {
+  vi.useFakeTimers();
+  write("infoCourse.json", "{}");
+  referenceCache(undefined, 100);
+  const read = vi.spyOn(policy, "readText");
+  mock.watchers[0].create.fire(mock.vscode.Uri.file(root));
+  await vi.advanceTimersByTimeAsync(100);
+  assert.equal(read.mock.calls.length, 0);
 });
 
 test("unrelated editor settings do not invalidate analysis or course configuration", () => {
