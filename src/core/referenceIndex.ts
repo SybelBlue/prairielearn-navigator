@@ -270,13 +270,11 @@ export function indexCourse(courseRoot: string, plDate: IsoDate): ReferenceIndex
  * Like indexCourse, but reads files asynchronously in batches, yielding
  * between them, so a large course does not block an editor.
  */
-export async function indexCourseAsync(
-  courseRoot: string,
-  plDate: IsoDate,
+export async function indexCourseAsync<T extends ReferenceIndex>(
+  index: T,
   batchSize = 64
-): Promise<ReferenceIndex> {
-  const index = new ReferenceIndex(courseRoot, plDate);
-  const files = indexedFiles(courseRoot); // a directory walk; reading is the slow part
+): Promise<T> {
+  const files = indexedFiles(index.courseRoot); // a directory walk; reading is the slow part
   for (let i = 0; i < files.length; i += batchSize) {
     const batch = files.slice(i, i + batchSize);
     const texts = await Promise.all(

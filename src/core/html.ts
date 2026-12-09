@@ -18,6 +18,68 @@ export interface HtmlElement {
   attributes: Map<string, HtmlAttribute>;
 }
 
+export interface HtmlTagName {
+  name: string;
+  start: number;
+  end: number;
+  closing: boolean;
+}
+
+const rawTextTag = /^(script|style|textarea|title|xmp|iframe|noembed|noframes)$/;
+
+/** Scan tag names without parsing attributes or revisiting malformed openers. */
+export function* htmlTagNames(source: string): Generator<HtmlTagName> {
+  const openers = /<!--|<\/?([a-zA-Z][\w:.-]*)/g;
+  for (let match; (match = openers.exec(source));) {
+    if (match[0] === "<!--") {
+      const end = source.indexOf("-->", openers.lastIndex);
+      if (end < 0) { return; }
+      openers.lastIndex = end + 3;
+      continue;
+    }
+
+    const nameEnd = openers.lastIndex;
+    const next = source.charCodeAt(nameEnd);
+    if (next !== 62 && next !== 47 && !htmlSpace(next)) { continue; }
+    let cursor = nameEnd;
+    for (; cursor < source.length; cursor++) {
+      const char = source.charCodeAt(cursor);
+      if (char === 62 || char === 60) { break; }
+      if (char !== 61) { continue; }
+
+      while (htmlSpace(source.charCodeAt(++cursor))) { /* skip to attribute value */ }
+      const quote = source[cursor];
+      if (quote === '"' || quote === "'") {
+        cursor = source.indexOf(quote, cursor + 1);
+        if (cursor < 0) { return; }
+      } else {
+        // A less-than sign inside an unquoted value is consumed as text.
+        while (cursor < source.length && source.charCodeAt(cursor) !== 62 && !htmlSpace(source.charCodeAt(cursor))) { cursor++; }
+        if (source.charCodeAt(cursor) === 62) { break; }
+      }
+    }
+    if (cursor >= source.length) { return; }
+    if (source.charCodeAt(cursor) === 60) {
+      openers.lastIndex = cursor;
+      continue;
+    }
+
+    const name = match[1].toLowerCase();
+    const closing = source.charCodeAt(match.index + 1) === 47;
+    yield { name, start: nameEnd - name.length, end: nameEnd, closing };
+    openers.lastIndex = cursor + 1;
+    if (!closing && rawTextTag.test(name)) {
+      const close = new RegExp(`</${name}(?=[\\t\\n\\f\\r />])`, "gi");
+      close.lastIndex = openers.lastIndex;
+      openers.lastIndex = close.exec(source)?.index ?? source.length;
+    }
+  }
+}
+
+function htmlSpace(code: number): boolean {
+  return code === 32 || code === 9 || code === 10 || code === 12 || code === 13;
+}
+
 const attributePattern = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
 
 /** Replaces HTML comments with spaces, so offsets are unchanged. */
