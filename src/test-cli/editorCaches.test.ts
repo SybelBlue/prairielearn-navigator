@@ -170,6 +170,30 @@ test("disk reads stop on the first chunk exceeding the line limit when both limi
   assert.equal(policy.completeFor(root), false);
 });
 
+for (const kind of ["size", "lines"]) {
+  test(`a close error preserves a known ${kind} violation and its warning`, async () => {
+    mock.settings.set("analysis.maxFileSizeKB", 1);
+    mock.settings.set("analysis.maxFileLines", 1);
+    const file = write("questions/q/question.html", "{}");
+    const uri = mock.vscode.Uri.file(file);
+    mock.vscode.window.activeTextEditor = { document: { uri } };
+    const stat = fs.promises.stat.bind(fs.promises);
+    vi.spyOn(fs.promises, "stat").mockImplementationOnce(async (...args) => {
+      const before = await stat(...args); fs.writeFileSync(file, kind === "size" ? "x".repeat(2048) : "x\nx"); return before;
+    });
+    const failure = Object.assign(new Error("Close failed"), { code: "EIO" });
+    const close = fs.close.bind(fs);
+    vi.spyOn(fs, "close").mockImplementation((fd, callback) => close(fd, () => callback?.(failure)));
+    syncBuiltinESMExports();
+    const warning = vi.spyOn(mock.vscode.window, "showWarningMessage");
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    assert.equal(await policy.readText(file), undefined);
+    assert.equal(policy.completeFor(root), false);
+    assert.equal(warning.mock.calls.length, 1);
+    assert.deepEqual(errors.mock.calls, [[`prairielearn -- error closing analysis input ${file}:`, failure]]);
+  });
+}
+
 test("bounded disk reads preserve UTF-8 characters split across chunks", async () => {
   const text = "x".repeat(16_383) + "😀\r\ny";
   const uri = mock.vscode.Uri.file(write("questions/q/question.html", text));

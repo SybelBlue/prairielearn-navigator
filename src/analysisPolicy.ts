@@ -232,7 +232,13 @@ function readBounded(file: string, limits: AnalysisLimits): Promise<{ text?: str
     const byteLimit = limits.maxFileSizeKB * 1024;
     let bytes = 0;
     const finish = (result: { text?: string; violation?: AnalysisLimitViolation }, error?: NodeJS.ErrnoException | null) => {
-      fs.close(fd, (closeError) => { if (error || closeError) { reject(error || closeError); } else { resolve(result); } });
+      fs.close(fd, (closeError) => {
+        if (closeError && result.violation) {
+          console.error(`prairielearn -- error closing analysis input ${file}:`, closeError);
+          resolve(result);
+        } else if (error || closeError) { reject(error || closeError); }
+        else { resolve(result); }
+      });
     };
     const read = () => {
       // Probe at most one byte beyond the size limit, even after a stale stat.
