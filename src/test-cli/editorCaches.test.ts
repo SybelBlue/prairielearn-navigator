@@ -26,6 +26,7 @@ const mock = vi.hoisted(() => {
   }
   class Position { constructor(readonly line: number, readonly character: number) {} }
   class Range { constructor(readonly start: Position, readonly end: Position) {} }
+  class Location { constructor(readonly uri: Uri, readonly range: Range) {} }
   const changes = new Emitter<{ affectsConfiguration: (section: string) => boolean }>();
   const textChanges = new Emitter<{ document: unknown }>();
   const closes = new Emitter<unknown>();
@@ -37,7 +38,7 @@ const mock = vi.hoisted(() => {
   const groups: { tabs: { input: unknown }[] }[] = [];
   const watchers: { create: Emitter<Uri>; change: Emitter<Uri>; remove: Emitter<Uri> }[] = [];
   const vscode = {
-    EventEmitter: Emitter, Uri, Position, Range,
+    EventEmitter: Emitter, Uri, Position, Range, Location,
     StatusBarAlignment: { Right: 1 }, TabInputText: class {}, TabInputTextDiff: class {},
     workspace: {
       textDocuments: documents,
@@ -84,6 +85,7 @@ import { isCheckable, runRules } from "../core/rules/run";
 import { SchemaStore } from "../core/schemas";
 import { FileReferenceProvider } from "../providers/fileReferences";
 import { RuleDiagnosticCollection } from "../providers/diagnostics";
+import { AssessmentCache } from "../filewatchers/assessmentCache";
 
 let root: string;
 let policy: AnalysisPolicy;
@@ -563,6 +565,36 @@ test("reference refresh reports async read and update failures and accepts later
   await internals.refresh(uri, undefined);
   assert.equal(index.elementUsageCount("before-el").uses, 0);
   assert.equal(index.elementUsageCount("after-el").uses, 1);
+});
+
+test("assessment views refresh membership and question uses after folder moves and full rebuilds", async () => {
+  const info = write("questions/q/info.json", "{}");
+  const oldFile = write("courseInstances/Fall/assessments/hw1/infoAssessment.json", '{"zones":[{"questions":[{"id":"q"}]}]}');
+  const oldDirectory = path.dirname(oldFile), newDirectory = path.join(path.dirname(oldDirectory), "hw2");
+  const newFile = path.join(newDirectory, "infoAssessment.json");
+  mock.files.push(mock.vscode.Uri.file(oldFile));
+  const { cache, configChanges } = referenceCache();
+  const assessments = new AssessmentCache({} as CourseCache, cache); disposables.push(assessments);
+  const watcher = (assessments as unknown as { fileWatcher: { refreshPromise?: Promise<void> } }).fileWatcher;
+  await cache.whenIndexed(mock.vscode.Uri.file(info));
+  await watcher.refreshPromise;
+  const question = { courseId: root, localId: "q" };
+  assert.deepEqual((await assessments.getQuestionUseLocations(question)).map((loc) => loc.uri.fsPath), [oldFile]);
+  fs.renameSync(oldDirectory, newDirectory);
+  mock.files.splice(0, mock.files.length, mock.vscode.Uri.file(newFile));
+  const moved = new Promise<void>((resolve) => assessments.onUpdated((uris) => {
+    if (uris.some((uri) => uri.fsPath === newFile) && cache.indexFor(mock.vscode.Uri.file(info))?.usesOf(path.dirname(info)).some((use) => use.file === newFile)) { resolve(); }
+  }));
+  mock.watchers[0].remove.fire(mock.vscode.Uri.file(oldDirectory));
+  mock.watchers[0].create.fire(mock.vscode.Uri.file(newDirectory));
+  await moved;
+  assert.deepEqual(assessments.getAssessmentJsons().map((uri) => uri.fsPath), [newFile]);
+  assert.deepEqual((await assessments.getQuestionUseLocations(question)).map((loc) => loc.uri.fsPath), [newFile]);
+  fs.rmSync(newDirectory, { recursive: true }); mock.files.length = 0;
+  const removed = new Promise<void>((resolve) => assessments.onUpdated((uris) => { if (!uris.length) { resolve(); } }));
+  configChanges.fire(); await cache.whenIndexed(mock.vscode.Uri.file(info));
+  await removed;
+  assert.deepEqual(await assessments.getQuestionUseLocations(question), []);
 });
 
 test("folder-only move events restore assessment references at their new paths", async () => {
