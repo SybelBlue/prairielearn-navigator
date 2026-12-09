@@ -135,6 +135,7 @@ export function activate(context: vscode.ExtensionContext) {
     assessmentCache,
     configProvider,
     referenceIndex,
+    fileReferenceProvider,
     registerQidRenameParticipant(courseCache, referenceIndex),
     registerRemoveParticipant(courseCache, referenceIndex),
     ...Object.entries(addCommands(courseCache, referenceIndex)).map(([name, command]) =>

@@ -20,6 +20,11 @@ This extension is still experimental and may change or break.
     referenced file, a "N uses" CodeLens at the top of referenced files, and
     **PrairieLearn: Find Uses of File** in the explorer's context menu (works
     for images too).
+- F12 and Ctrl/Cmd-click on custom-element tags in `question.html` open the
+  controller declared in `elements/<name>/info.json`, with that metadata file
+  as a fallback. Find All References and the CodeLens above the metadata or
+  controller show direct opening-tag uses. Tags in a question template count
+  in the file where they appear.
 - Tags in a question's `info.json` show their color, as PrairieLearn draws the
   badge, and description on hover, and go-to-definition jumps to the tag in
   `infoCourse.json`. An undefined tag has a quick fix that adds it there.
