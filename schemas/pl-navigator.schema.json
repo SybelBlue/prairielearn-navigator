@@ -57,7 +57,7 @@
       }
     },
     "ignoredDiagnostics": {
-      "description": "Diagnostic violations to suppress. Uses a semantic identifier when the rule provides one, otherwise an exact message and occurrence. Use the VS Code quick fix to add entries.",
+      "description": "Diagnostics to suppress in a specific file and rule. Choose a literal identifier, an identifier glob, or a message and occurrence. The VS Code quick fix adds exact suppressions.",
       "type": "array",
       "items": {
         "type": "object",
@@ -66,27 +66,14 @@
           "file",
           "rule"
         ],
+        "dependencies": {
+          "message": ["occurrence"],
+          "occurrence": ["message"]
+        },
         "oneOf": [
-          {
-            "required": [
-              "identifier"
-            ],
-            "not": {
-              "anyOf": [
-                { "required": ["message"] },
-                { "required": ["occurrence"] }
-              ]
-            }
-          },
-          {
-            "required": [
-              "message",
-              "occurrence"
-            ],
-            "not": {
-              "required": ["identifier"]
-            }
-          }
+          { "required": ["identifier"] },
+          { "required": ["identifierGlob"] },
+          { "required": ["message", "occurrence"] }
         ],
         "properties": {
           "file": {
@@ -123,7 +110,12 @@
             ]
           },
           "identifier": {
-            "description": "Stable semantic identity of the violation, such as a question id, tag name, or assessment-set name.",
+            "description": "Exact semantic identifier of the violation, such as a question id, tag name, or assessment-set name.",
+            "type": "string",
+            "minLength": 1
+          },
+          "identifierGlob": {
+            "description": "Case-sensitive glob matched against the full semantic identifier, using the same syntax as excludes. For example, draft-* matches tag names starting with draft-.",
             "type": "string",
             "minLength": 1
           },

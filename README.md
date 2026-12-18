@@ -96,8 +96,11 @@ same scope.
 Every PrairieLearn Navigator diagnostic offers **Ignore this violation in this
 file**, which adds a suppression to `.pl-navigator.jsonc`, and **Configure
 severity for …**, which opens that rule's dropdown in VS Code Settings.
-Suppressions use semantic identifiers when available—question ids, tag names,
-and assessment-set names—and fall back to exact message/occurrence matching.
+Suppressions use exact identifiers when available, such as question IDs, tag
+names, and assessment-set names. Other rules use an exact message and occurrence.
+To suppress all matching identifiers for one file and rule, add an `identifierGlob`
+entry in `.pl-navigator.jsonc`. For example, use `"identifierGlob": "draft-*"`
+with the `unused-tag` rule on `infoCourse.json`.
 Unused questions, tags, and assessment sets offer the same shared removal
 commands; undefined tags and assessment sets can be added to `infoCourse.json`.
 

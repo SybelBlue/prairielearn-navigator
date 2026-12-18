@@ -239,6 +239,41 @@ test("the config file's JSON schema matches the config keys, rule ids, and setti
   }
 });
 
+test("runtime config and editor schema require one diagnostic suppression selector", () => {
+  const schema = JSON.parse(
+    fs.readFileSync(path.join(__dirname, "../../schemas/pl-navigator.schema.json"), "utf-8")
+  );
+  const validate = new Ajv().compile(schema);
+  const base = { file: "infoCourse.json", rule: "unused-tag" };
+  const cases = [
+    [{ identifier: "draft-*" }, true],
+    [{ identifierGlob: "draft-*" }, true],
+    [{ message: "unused", occurrence: 1 }, true],
+    [{ identifierGlob: "" }, false],
+    [{ identifier: "draft", identifierGlob: "draft-*" }, false],
+    [{ identifierGlob: "draft-*", message: "unused", occurrence: 1 }, false],
+    [{ identifierGlob: "draft-*", message: "unused" }, false],
+    [{ identifierGlob: "draft-*", occurrence: 1 }, false],
+  ] as const;
+  for (const [selector, valid] of cases) {
+    const entry = { ...base, ...selector };
+    const overrides = { ignoredDiagnostics: [entry] };
+    assert.equal(validate(overrides), valid, JSON.stringify(selector));
+    const { config, problems } = loadConfig(null, { overrides });
+    assert.equal(problems.length, valid ? 0 : 1, JSON.stringify(selector));
+    assert.deepEqual(config.ignoredDiagnostics, valid ? [{
+      ...entry,
+      file: path.resolve(base.file),
+    }] : []);
+  }
+
+  const { config, problems } = loadConfig(null, {
+    overrides: { ignoredDiagnostics: [{ ...base, identifierGlob: "x".repeat(65537) }] },
+  });
+  assert.deepEqual(config.ignoredDiagnostics, []);
+  assert.match(problems[0].message, /identifierGlob must be a valid non-empty glob pattern/);
+});
+
 test("every rule has a dedicated VS Code severity dropdown", () => {
   const manifest = JSON.parse(
     fs.readFileSync(path.join(__dirname, "../../package.json"), "utf-8")
@@ -301,12 +336,10 @@ test("an ignored diagnostic suppresses only the selected occurrence in its file"
   const { config } = loadConfig(brokenCourse, {
     overridesBaseDir: brokenCourse,
     overrides: {
-      ignoredDiagnostics: [{
-        file: path.relative(brokenCourse, file),
-        rule: "duplicate-question-id",
-        message,
-        occurrence: 2,
-      }],
+      ignoredDiagnostics: [
+        { file: path.relative(brokenCourse, file), rule: "duplicate-question-id", identifierGlob: "**" },
+        { file: path.relative(brokenCourse, file), rule: "duplicate-question-id", message, occurrence: 2 },
+      ],
     },
   });
   const schemas = new SchemaStore({ cacheDir: config.schemaCacheDir });
@@ -323,6 +356,42 @@ test("an ignored diagnostic suppresses only the selected occurrence in its file"
     [["good", message]]
   );
   assert.equal(text.slice(0, diagnostics[0].startOffset).split("\n").length, 10);
+});
+
+test("ignored diagnostic globs match full identifiers for one file and rule", async () => {
+  const courseRoot = path.join(fixtures, "names");
+  const file = "questions/draft/topic/example/info.json";
+  const other = "questions/draft/topic/other/info.json";
+  const tags = [
+    "draft-first", "draft-second", "Draft-third", "pre-draft-fourth",
+    "literal-*", "literal-name", "draft/topic/example",
+  ];
+  const text = JSON.stringify({ title: "Q", tags });
+  const { config, problems } = loadConfig(courseRoot, {
+    overridesBaseDir: courseRoot,
+    overrides: {
+      rules: { schema: "off" },
+      ignoredDiagnostics: [
+        { file, rule: "undefined-tag", identifierGlob: "draft-*" },
+        { file, rule: "undefined-tag", identifier: "literal-*" },
+        { file, rule: "unused-question", identifierGlob: "draft/**" },
+      ],
+    },
+  });
+  assert.deepEqual(problems, []);
+
+  const schemas = new SchemaStore({ cacheDir: config.schemaCacheDir });
+  const references = indexCourse(courseRoot, "2026-01-01");
+  const identifiers = async (relativeFile: string) => {
+    const diagnostics = await runRules(path.join(courseRoot, relativeFile), text, {
+      courseRoot, config, schemas, references,
+    });
+    return diagnostics.map((diagnostic) => diagnostic.identifier);
+  };
+  assert.deepEqual(await identifiers(file), [
+    "Draft-third", "pre-draft-fourth", "literal-name", "draft/topic/example",
+  ]);
+  assert.deepEqual(await identifiers(other), ["draft/topic/other", ...tags]);
 });
 
 test("unused questions are noted on their title, given the reference index", async () => {

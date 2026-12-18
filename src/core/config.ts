@@ -3,7 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import * as z from "zod";
 import { Diagnostic } from "./diagnostic";
-import { matchesGlob } from "./courseFiles";
+import { globMatcher, matchesGlob } from "./courseFiles";
 import { parseJsonDoc, rangeOf } from "./json";
 import { PlVersion, validatePlVersion } from "./plVersion";
 import { isRuleId, RuleId } from "./rules/registry";
@@ -26,6 +26,17 @@ const ignoredDiagnosticSetting = z.union([
   }).strict(),
   z.object({
     ...ignoredDiagnosticBase,
+    identifierGlob: z.string().refine((glob) => {
+      try {
+        globMatcher(glob);
+        return true;
+      } catch {
+        return false;
+      }
+    }, "identifierGlob must be a valid non-empty glob pattern"),
+  }).strict(),
+  z.object({
+    ...ignoredDiagnosticBase,
     message: z.string().min(1),
     occurrence: z.number().int().positive(),
   }).strict(),
@@ -45,13 +56,15 @@ interface Exclude {
   glob: string;
 }
 
-/** One exact diagnostic occurrence suppressed for one file. */
+/** A diagnostic suppression for one file and rule. */
 interface IgnoredDiagnostic {
   /** Absolute path of the file containing the diagnostic. */
   file: string;
   rule: RuleId;
   /** Stable semantic identity, e.g. a question id, tag name, or set name. */
   identifier?: string;
+  /** Glob matched against the diagnostic's semantic identity. */
+  identifierGlob?: string;
   /** Exact message fallback for rules without a semantic identity. */
   message?: string;
   /** 1-based occurrence among diagnostics with this rule and message. */

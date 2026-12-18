@@ -15,14 +15,19 @@ export const questionHtml = "questions/**/question.html";
 
 const matchers = new Map<string, picomatch.Matcher>();
 
-/** Matches a posix path relative to the course root against a glob. */
-export function matchesGlob(relPath: string, glob: string): boolean {
-  let m = matchers.get(glob);
-  if (!m) {
-    m = picomatch(glob, { dot: true });
-    matchers.set(glob, m);
+/** Compiles and caches a glob matcher. */
+export function globMatcher(glob: string): picomatch.Matcher {
+  let matcher = matchers.get(glob);
+  if (!matcher) {
+    matcher = picomatch(glob, { dot: true });
+    matchers.set(glob, matcher);
   }
-  return m(relPath);
+  return matcher;
+}
+
+/** Matches a POSIX path or semantic identifier against a glob. */
+export function matchesGlob(value: string, glob: string): boolean {
+  return globMatcher(glob)(value);
 }
 
 /** Whether `file` is `dir` or anywhere inside it. Unlike startsWith, `/a/bc` is not in `/a/b`. */

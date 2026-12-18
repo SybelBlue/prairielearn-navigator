@@ -69,11 +69,15 @@ Put a `.pl-navigator.jsonc` (JSON with comments) next to `infoCourse.json`:
   "schemaCacheDir": ".cache/pl-schemas",
   // Turn rules off or change their severity: "off", "info", "warning", or "error"
   "rules": { "duplicate-question-id": "error" },
-  // Exact occurrences suppressed by VS Code's "Ignore this violation" quick fix
+  // Suppress diagnostics for a specific file and rule
   "ignoredDiagnostics": [{
     "file": "questions/draft/info.json",
     "rule": "unused-question",
     "identifier": "draft"
+  }, {
+    "file": "infoCourse.json",
+    "rule": "unused-tag",
+    "identifierGlob": "draft-*"
   }],
   // Questions no assessment uses: "ignored", "info" (default), "warning", or "error"
   "unusedQuestions": "warning",
@@ -87,11 +91,16 @@ Put a `.pl-navigator.jsonc` (JSON with comments) next to `infoCourse.json`:
 }
 ```
 
-An ignored diagnostic is matched by its course-relative file and rule. When a
-rule has stable semantic context, the quick fix adds an `identifier`, such as a
-question id, tag name, or assessment-set name. Other rules fall back to an
-exact `message` and 1-based `occurrence` among matching diagnostics in that
-file. Existing message/occurrence suppressions remain supported.
+Each suppression matches a specific file and rule. The VS Code quick fix writes
+an exact `identifier` when the diagnostic provides one, such as a question ID,
+tag name, or assessment-set name. For other diagnostics, it uses an exact
+`message` and a 1-based `occurrence` among diagnostics with that message.
+
+Use `identifierGlob` to match multiple identifiers in one entry. It uses the
+same case-sensitive glob syntax as `excludes` and matches the full identifier.
+For example, `draft-*` matches tags starting with `draft-`, and `draft/**`
+matches nested question IDs under `draft/`. Each entry uses one of `identifier`,
+`identifierGlob`, or the `message` and `occurrence` pair.
 
 PrairieLearn has no numbered releases; it deploys continuously from its
 `master` branch. So a version is one of:
@@ -386,8 +395,8 @@ through the PrairieLearn Navigator VS Code extension.
 
 `tag rename` renames a tag defined in `infoCourse.json`: its definition, every
 question's `tags` entry, and `ignoredDiagnostics` entries in
-`.pl-navigator.jsonc` that name it. A question that already lists the new name
-drops the old one instead of listing the tag twice.
+`.pl-navigator.jsonc` with that exact `identifier`. If a question already lists
+the new name, the command removes the old entry.
 
 ```sh
 npx -y @sybelblue/prairielearn-navigator tag rename [options] <old-tag> <new-tag>
@@ -405,8 +414,8 @@ be. In VS Code, Rename Symbol (F2) on the tag does the same.
 
 `assessment-set rename` renames an assessment set defined in
 `infoCourse.json`: its definition, every assessment's `set`, and
-`ignoredDiagnostics` entries in `.pl-navigator.jsonc` that name it. The set's
-`abbreviation` and `heading` are left as they are.
+`ignoredDiagnostics` entries in `.pl-navigator.jsonc` with that exact
+`identifier`. The set keeps its `abbreviation` and `heading`.
 
 ```sh
 npx -y @sybelblue/prairielearn-navigator assessment-set rename [options] <old-set> <new-set>

@@ -92,7 +92,7 @@ export async function runRules(
   );
 }
 
-/** Removes exact per-file diagnostic occurrences suppressed in the config. */
+/** Removes per-file diagnostics suppressed in the config. */
 function withoutIgnoredDiagnostics(
   filePath: string,
   diagnostics: Diagnostic[],
@@ -114,13 +114,18 @@ function withoutIgnoredDiagnostics(
     const key = `${id}\0${diagnostic.message}`;
     const occurrence = (occurrences.get(key) ?? 0) + 1;
     occurrences.set(key, occurrence);
-    return !ignores.some(
-      (ignore) =>
-        ignore.rule === id &&
-        (ignore.identifier !== undefined
-          ? ignore.identifier === diagnostic.identifier
-          : ignore.message === diagnostic.message && ignore.occurrence === occurrence)
-    );
+    return !ignores.some((ignore) => {
+      if (ignore.rule !== id) {
+        return false;
+      }
+      if (ignore.identifier !== undefined) {
+        return ignore.identifier === diagnostic.identifier;
+      }
+      if (ignore.identifierGlob !== undefined) {
+        return diagnostic.identifier !== undefined && matchesGlob(diagnostic.identifier, ignore.identifierGlob);
+      }
+      return ignore.message === diagnostic.message && ignore.occurrence === occurrence;
+    });
   });
 }
 
